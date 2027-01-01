@@ -3,6 +3,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import { pressTwice } from "../../test/press";
 import type { Computer } from "./computer";
 import { ThisComputer } from "./ThisComputer";
 
@@ -477,7 +478,10 @@ it.each([
   const user = userEvent.setup();
   const panel = open({ ...STOPPED, state: "ready" });
   app.run.mockRejectedValue(code);
-  await user.click(await panel.findByRole("button", { name: "Stop node" }));
+  await pressTwice(
+    user,
+    await panel.findByRole("button", { name: "Stop node" }),
+  );
   expect(await panel.findByRole("alert")).toHaveTextContent(problem);
 });
 
@@ -492,7 +496,7 @@ it("still warns once the node shows as stopped", async () => {
     return refuse();
   });
   const asked = app.info.mock.calls.length;
-  await user.click(panel.getByRole("button", { name: "Stop node" }));
+  await pressTwice(user, panel.getByRole("button", { name: "Stop node" }));
 
   expect(
     await panel.findByRole("button", { name: "Start node" }),
@@ -512,7 +516,7 @@ it("can stop while editing access without submitting the changes", async () => {
   const panel = open({ ...STOPPED, state: "ready" });
   await user.click(await panel.findByRole("button", { name: "Change access" }));
   await user.click(panel.getByRole("checkbox", { name: "Shell" }));
-  await user.click(panel.getByRole("button", { name: "Stop node" }));
+  await pressTwice(user, panel.getByRole("button", { name: "Stop node" }));
   expect(app.run.mock.calls).toEqual([["computer_stop", undefined]]);
 });
 
@@ -544,7 +548,7 @@ it("can stop a running node while the server does not answer", async () => {
     "No answer from the server.",
   );
   expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
-  await user.click(screen.getByRole("button", { name: "Stop node" }));
+  await pressTwice(user, screen.getByRole("button", { name: "Stop node" }));
   expect(app.run.mock.calls).toEqual([["computer_stop", undefined]]);
   report("stopped");
   await waitFor(() => {

@@ -26,18 +26,27 @@ interface Props {
 
 function StopSharing({ api, contact, bot }: Props & { readonly bot: Choice }) {
   const [open, setOpen] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
   async function revoke() {
+    setProblem(null);
     try {
-      await api.social({ op: "revoke", user: contact.id, bot_id: bot.id });
+      await api.social(
+        { op: "revoke", user: contact.id, bot_id: bot.id },
+        setProblem,
+      );
       setOpen(false);
     } catch {
-      // The workspace reports the error. Keep the confirmation open for retry.
+      // `setProblem` tells why. Keep the confirmation open for retry.
     }
   }
   return (
     <ConfirmDialog
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={(next) => {
+        setProblem(null);
+        setOpen(next);
+      }}
+      problem={problem}
       trigger={
         <Button
           variant="outline"

@@ -284,17 +284,18 @@ async function openProfile() {
 }
 
 describe("the skills of a bot", () => {
-  it("makes one for all bots, on at once, and lists it as such", async () => {
+  it("makes one for that bot alone, on at once, without asking who uses it", async () => {
     engine.skills = [];
     const user = await openProfile();
     await user.click(await button("New skill"));
     await user.type(await field("Title"), " Release notes ");
     await user.type(await field("When to use it"), "For a release.");
     await user.type(await field("Steps"), "Collect the changes.");
-    await user.click(screen.getByRole("radio", { name: "All bots" }));
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Bot" })).toBeNull();
     await user.click(await button("Create skill"));
     const row = await button(/^Release notes/);
-    expect(row).toHaveTextContent("All bots");
+    expect(row).not.toHaveTextContent("All bots");
     expect(row).toHaveTextContent("Enabled");
     expect(engine.writes).toEqual([
       {
@@ -302,107 +303,41 @@ describe("the skills of a bot", () => {
         title: "Release notes",
         summary: "For a release.",
         content: "Collect the changes.",
-        visibility: "all",
+        visibility: "owner",
         enabled: true,
         bot_id: 1,
       },
     ]);
   });
 
-  it("shares one with all bots and restores its owner-only scope without changing activation", async () => {
+  it.each([
+    { visibility: "all", bot_ids: null },
+    { visibility: "selected", bot_ids: [1, 2] },
+  ])("edits one that other bots use too, who keep it: %o", async (scope) => {
+    engine.skills = [skill({ shared: true, ...scope })];
     const user = await openProfile();
     await user.click(await button(/^Backup check/));
-    await user.click(screen.getByRole("radio", { name: "All bots" }));
-    expect(engine.writes).toEqual([]);
-    await user.click(await button("Use for all bots"));
+    await button("Edit");
+    expect(screen.queryByRole("radio")).toBeNull();
+    await user.click(await button("Edit"));
+    await user.type(await field("Steps"), " Compare them.");
+    await user.click(await button("Save"));
     await waitFor(() => {
-      expect(screen.getByRole("radio", { name: "All bots" })).toBeEnabled();
-    });
-    await user.click(screen.getByRole("radio", { name: "This bot only" }));
-    expect(
-      await screen.findByRole("combobox", { name: "Bot" }),
-    ).toHaveTextContent("Helper");
-    expect(engine.writes).toHaveLength(1);
-    await user.click(await button("Use for one bot only"));
-    await waitFor(() => {
-      expect(engine.writes).toEqual([
-        { op: "visibility", id: 7, version: 3, visibility: "all" },
-        { op: "demote", id: 7, version: 3, bot_id: 1 },
-      ]);
-    });
-    expect(engine.skills[0]?.enabled).toBe(true);
-  });
-
-  it("offers a new owner when the original bot is gone", async () => {
-    engine.skills = [skill({ shared: true, bot_id: null })];
-    const user = await openProfile();
-    await user.click(await button(/^Backup check/));
-    await user.click(screen.getByRole("radio", { name: "This bot only" }));
-    const bots = await screen.findByRole("combobox", { name: "Bot" });
-    await pickOption(user, bots, "Second");
-    await user.click(await button("Use for one bot only"));
-    await waitFor(() => {
-      expect(engine.writes).toEqual([
-        { op: "demote", id: 7, version: 3, bot_id: 2 },
-      ]);
-    });
-  });
-
-  it.each(["all", "selected"])(
-    "reassigns a %s skill to a different sole bot only after confirmation",
-    async (visibility) => {
-      engine.skills = [
-        skill({
-          shared: true,
-          visibility,
-          bot_ids: visibility === "selected" ? [2] : null,
-        }),
-      ];
-      const user = await openProfile();
-      await user.click(await button(/^Backup check/));
-      await user.click(screen.getByRole("radio", { name: "This bot only" }));
-      const bots = await screen.findByRole("combobox", { name: "Bot" });
-      expect(bots).toHaveTextContent("Helper");
-      await pickOption(user, bots, "Second");
-      expect(engine.writes).toEqual([]);
-      await user.click(await button("Use for one bot only"));
-      await waitFor(() => {
-        expect(engine.writes).toEqual([
-          { op: "demote", id: 7, version: 3, bot_id: 2 },
-        ]);
-      });
-      expect(await screen.findByText("No skills yet.")).toBeVisible();
       expect(engine.skills[0]).toMatchObject({
-        visibility: "owner",
-        bot_id: 2,
-        enabled: true,
+        ...scope,
+        shared: true,
+        content: "Read the reports. Compare them.",
       });
-    },
-  );
-
-  it("keeps explicitly selected bots distinct from all bots, including after every current bot is chosen", async () => {
-    const user = await openProfile();
-    await user.click(await button(/^Backup check/));
-    await user.click(screen.getByRole("radio", { name: "Selected bots" }));
-    const second = await screen.findByRole("checkbox", { name: "Second" });
-    await waitFor(() => {
-      expect(second).toBeEnabled();
     });
-    await user.click(second);
-    await waitFor(() => {
-      expect(engine.skills[0]?.bot_ids).toEqual([2]);
-    });
-    expect(screen.getByRole("checkbox", { name: "Helper" })).toBeChecked();
-    expect(screen.getByRole("checkbox", { name: "Second" })).toBeChecked();
-    expect(screen.getByRole("radio", { name: "Selected bots" })).toBeChecked();
-    expect(screen.getByRole("radio", { name: "All bots" })).not.toBeChecked();
-    expect(engine.writes.at(-1)).toEqual({
-      op: "visibility",
-      id: 7,
-      version: 3,
-      visibility: "selected",
-      bot_ids: [2],
-    });
+    expect(engine.writes).toEqual([
+      {
+        op: "update",
+        id: 7,
+        version: 3,
+        content: "Read the reports. Compare them.",
+        enabled: true,
+      },
+    ]);
   });
 
   it("sends only what was edited, and keeps it when the skill changed meanwhile", async () => {
@@ -435,7 +370,7 @@ describe("the skills of a bot", () => {
     ]);
   });
 
-  it("does not turn on or share one that is too long", async () => {
+  it("does not turn on one that is too long", async () => {
     engine.skills = [
       skill({ enabled: false, content: `${"가".repeat(2730)}abc` }),
     ];
@@ -443,7 +378,6 @@ describe("the skills of a bot", () => {
     await user.click(await button(/^Backup check/));
     expect(await screen.findByText(/Too long to enable/)).toBeVisible();
     expect(screen.getByRole("switch", { name: "Enabled" })).toBeDisabled();
-    expect(screen.getByRole("radio", { name: "All bots" })).toBeDisabled();
     await user.click(await button("Edit"));
     // Its title may still change while it stays off.
     await user.type(await field("Title"), "!");
@@ -506,7 +440,30 @@ describe("the skills in Settings", () => {
     await user.click(await button("Create skill"));
     expect(await screen.findByText(/already has this title/)).toBeVisible();
     expect(await field("Steps")).toHaveValue("Look.");
-    expect(engine.writes[0]).toMatchObject({ visibility: "all" });
+    expect(engine.writes[0]).toMatchObject({ visibility: "owner", bot_id: 1 });
+  });
+
+  it("makes one for the bot chosen there, and returns to the list", async () => {
+    engine.skills = [];
+    const user = userEvent.setup();
+    render(settings());
+    await screen.findByText("No skills yet.");
+    await user.click(await button("New skill"));
+    await user.type(await field("Title"), "Release notes");
+    await user.type(await field("When to use it"), "For a release.");
+    await user.type(await field("Steps"), "Collect the changes.");
+    await pickOption(
+      user,
+      screen.getByRole("combobox", { name: "Bot" }),
+      "Second",
+    );
+    await user.click(await button("Create skill"));
+    expect(await button(/^Release notes/)).toBeVisible();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(window.location.pathname).toBe("/settings/skills");
+    expect(engine.writes).toMatchObject([{ visibility: "owner", bot_id: 2 }]);
   });
 
   it("follows another device's changes to private and shared skills", async () => {
@@ -556,30 +513,6 @@ describe("the skills in Settings", () => {
         screen.queryByRole("button", { name: /^Private process/ }),
       ).toBeNull();
     });
-  });
-
-  it("keeps selected scope and leaves newly created bots unchecked", async () => {
-    engine.skills = [
-      skill({ shared: true, visibility: "selected", bot_ids: [2] }),
-    ];
-    const view = render(settings());
-    await userEvent.setup().click(await button(/^Backup check/));
-    expect(
-      await screen.findByRole("checkbox", { name: "Second" }),
-    ).toBeChecked();
-    view.rerender(
-      <SkillsPage
-        engineKey={KEY}
-        online
-        bots={[...BOTS, { id: 3, name: "Future", sessionId: 13n }]}
-        botId={undefined}
-      />,
-    );
-    expect(
-      await screen.findByRole("checkbox", { name: "Future" }),
-    ).not.toBeChecked();
-    expect(screen.getByRole("radio", { name: "Selected bots" })).toBeChecked();
-    expect(engine.writes).toEqual([]);
   });
 
   it("reads earlier versions without offering changes to that version", async () => {
@@ -786,41 +719,6 @@ describe("the skills in Settings", () => {
         ],
       },
     ]);
-  });
-
-  it("gives the chosen skills to other bots only as explicitly applied", async () => {
-    engine.skills = many(2);
-    const user = userEvent.setup();
-    render(settings());
-    await user.click(await box("Select all skills on this page"));
-    await user.click(await button("Change bots"));
-    const dialog = within(
-      await screen.findByRole("dialog", { name: "Change bots" }),
-    );
-    for (const radio of dialog.getAllByRole("radio"))
-      expect(radio).not.toBeChecked();
-    expect(dialog.getByRole("button", { name: "Apply" })).toBeDisabled();
-    await user.click(dialog.getByRole("radio", { name: "Selected bots" }));
-    const helper = dialog.getByRole("checkbox", { name: "Helper" });
-    expect(helper).toBeEnabled();
-    expect(helper).not.toBeChecked();
-    await user.click(dialog.getByRole("checkbox", { name: "Second" }));
-    expect(engine.writes).toEqual([]);
-    await user.click(dialog.getByRole("button", { name: "Apply" }));
-    await waitFor(() => {
-      expect(engine.writes).toEqual([
-        {
-          op: "batch",
-          action: "visibility",
-          visibility: "selected",
-          bot_ids: [2],
-          skills: [
-            { id: 1, version: 3 },
-            { id: 2, version: 3 },
-          ],
-        },
-      ]);
-    });
   });
 
   it("opens a skill over the table and returns to it as it was", async () => {

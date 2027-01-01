@@ -75,7 +75,7 @@ export function FriendCard({ ask }: { readonly ask: FriendAsk }) {
       aria-labelledby={titleId}
       className="
         flex w-full min-w-0 flex-col gap-3 rounded-xl bg-surface-raised px-4
-        py-3
+        py-3 select-text
         focus-visible:outline-2 focus-visible:outline-offset-2
         focus-visible:outline-ring
       "

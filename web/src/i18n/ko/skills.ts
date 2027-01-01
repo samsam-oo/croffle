@@ -4,13 +4,9 @@ export default {
   "skills.skill": "스킬",
   "skills.readOnly": "스킬 · 읽기 전용",
   "skills.allBots": "모든 봇",
-  "skills.allBots.hint": "나중에 만드는 봇도 사용해요.",
   "skills.thisBot": "이 봇만",
   "skills.selectedBots": "선택한 봇",
-  "skills.selectedBots.hint": "직접 고르기",
-  "skills.selectedBots.detail": "만든 봇은 계속 사용할 수 있어요.",
   "skills.activation.selected": "선택한 봇 {count}개가 이 버전을 사용해요.",
-  "skills.sharing.question": "어떤 봇이 사용할까요?",
   "skills.ownerRemoved": "만든 봇이 삭제됐어요",
   "skills.search": "스킬 이름, 내용, 봇 검색",
   "skills.search.empty": "조건에 맞는 스킬이 없어요.",
@@ -24,9 +20,8 @@ export default {
   "skills.scope.one": "봇 하나만 사용해요.",
   "skills.scope.bot": "{bot} 봇만 사용해요.",
   "skills.tooLong":
-    "너무 길어서 켜거나 모든 봇에서 쓸 수 없어요. 절차는 {size}바이트, 사용할 때는 512바이트 이하로 줄여 주세요.",
-  "skills.incomplete":
-    "켜거나 모든 봇에서 쓰려면 사용할 때와 절차를 모두 적어야 해요.",
+    "너무 길어서 켤 수 없어요. 절차는 {size}바이트, 사용할 때는 512바이트 이하로 줄여 주세요.",
+  "skills.incomplete": "켜려면 사용할 때와 절차를 모두 적어야 해요.",
   "skills.views": "스킬 보기",
   "skills.offline": "스킬을 바꾸려면 엔진에 연결해 주세요.",
 
@@ -51,18 +46,10 @@ export default {
   "skills.save": "저장",
   "skills.saving": "저장 중…",
   "skills.form.taken":
-    "제목이 같은 공용 스킬이 이미 있어요. 다른 제목을 써 주세요. 입력한 내용은 그대로 있어요.",
+    "제목이 같은 스킬이 이미 있어요. 다른 제목을 써 주세요. 입력한 내용은 그대로 있어요.",
   "skills.form.changed":
     "다른 곳에서 스킬이 바뀌었어요. 입력한 내용은 그대로 있으니 확인하고 다시 저장해 주세요.",
 
-  "skills.promote": "모든 봇에서 사용",
-  "skills.promote.question": "이 스킬을 모든 봇에서 사용할까요?",
-  "skills.promote.detail":
-    "나중에 만드는 봇까지 모든 봇이 사용해요. 이름이 같은 자기 스킬이 있는 봇은 그 스킬을 계속 사용해요.",
-  "skills.demote": "한 봇에서만 사용…",
-  "skills.demote.question": "이 스킬을 한 봇에서만 사용할까요?",
-  "skills.demote.detail": "다른 봇은 더 이상 사용하지 않아요.",
-  "skills.demote.confirm": "한 봇에서만 사용",
   "skills.bot": "봇",
   "skills.delete": "삭제",
   "skills.delete.question": "이 스킬을 삭제할까요?",
@@ -72,10 +59,6 @@ export default {
 
   "skills.problem.changed":
     "다른 곳에서 스킬이 바뀌었어요. 확인하고 다시 시도해 주세요.",
-  "skills.problem.name":
-    "제목이 같은 공용 스킬이 이미 있어요. 둘 중 하나의 제목을 먼저 바꿔 주세요.",
-  "skills.problem.botName":
-    "그 봇에 제목이 같은 스킬이 이미 있어요. 다른 봇을 고르거나 둘 중 하나의 제목을 바꿔 주세요.",
   "skills.problem.access":
     "이 기기에 더 이상 접근 권한이 없어요. 엔진 연결을 확인해 주세요.",
   "skills.problem.refused":
@@ -92,11 +75,8 @@ export default {
     "여기서 직접 만들거나 봇이 스킬을 배우게 해 주세요.",
   "skills.loading": "스킬 불러오는 중…",
   "skills.created": "스킬을 만들었어요.",
-  "skills.demoted": "이제 한 봇의 스킬이에요. 그 봇의 프로필에서 볼 수 있어요.",
   "skills.deleted": "스킬을 삭제했어요.",
 
-  "skills.eachBot": "만든 봇만",
-  "skills.eachBot.hint": "스킬마다 달라요.",
   "skills.bots.count": "{count}개",
   "skills.column.bots": "쓰는 봇",
   "skills.column.updated": "수정",
@@ -116,10 +96,6 @@ export default {
   "skills.bulk.count": "{count}개 선택",
   "skills.bulk.enable": "켜기",
   "skills.bulk.disable": "끄기",
-  "skills.bulk.bots": "쓸 봇 바꾸기",
-  "skills.bulk.bots.short": "쓸 봇",
-  "skills.bulk.bots.detail": "스킬 {count}개에 적용해요.",
-  "skills.bulk.bots.apply": "적용",
   "skills.bulk.delete.question": "스킬 {count}개를 삭제할까요?",
   "skills.bulk.delete.detail": "쓰던 봇이 더 이상 사용할 수 없어요.",
   "skills.bulk.clear": "선택 해제",

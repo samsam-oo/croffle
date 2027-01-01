@@ -17,7 +17,14 @@ import {
 import { flushSync } from "react-dom";
 
 import { listFormat, t, tx, useLocale, useT } from "../../i18n";
-import { Badge, Button, cn, useWorkspaceShortcut } from "../../ui";
+import {
+  Badge,
+  Button,
+  cn,
+  ConfirmButton,
+  useWorkspaceShortcut,
+  whileMarked,
+} from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { AskingContext } from "../chat/asking/cards";
 import { FriendCard } from "../chat/asking/FriendCard";
@@ -29,7 +36,6 @@ import { dayKey } from "../chat/days";
 import { DropOverlay } from "../chat/DropOverlay";
 import { ImageGallery } from "../chat/ImageGallery";
 import { Kept, KeptList } from "../chat/kept";
-import { whileMarked } from "../chat/linked";
 import { LoadFailed, LogNotice } from "../chat/LogNotice";
 import { FieldBox, FieldDock } from "../chat/MessageField";
 import { MessageFiles } from "../chat/MessageFiles";
@@ -399,6 +405,12 @@ function PendingChange({
   readonly onSettle: Changing["settle"];
 }) {
   const deletes = kind === "delete";
+  const look = {
+    variant: "ghost",
+    size: "sm",
+    className: "px-1 font-semibold text-foreground",
+    disabled: busy,
+  } as const;
   if (state === "sending")
     return (
       <p role="status" className="px-2 text-xs text-muted-foreground">
@@ -410,20 +422,22 @@ function PendingChange({
       <p role="alert" className="text-xs wrap-anywhere text-destructive">
         {t(deletes ? "people.change.notDeleted" : "people.change.notEdited")}
       </p>
-      {(["resend", "discard"] as const).map((op) => (
-        <Button
-          key={op}
-          variant="ghost"
-          size="sm"
-          className="px-1 font-semibold text-foreground"
-          disabled={busy}
-          onClick={() => {
-            onSettle(op, id);
-          }}
-        >
-          {t(op === "resend" ? "chat.send.retry" : "people.change.discard")}
-        </Button>
-      ))}
+      <Button
+        {...look}
+        onClick={() => {
+          onSettle("resend", id);
+        }}
+      >
+        {t("chat.send.retry")}
+      </Button>
+      <ConfirmButton
+        {...look}
+        onConfirm={() => {
+          onSettle("discard", id);
+        }}
+      >
+        {t("people.change.discard")}
+      </ConfirmButton>
     </div>
   );
 }

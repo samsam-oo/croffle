@@ -81,6 +81,7 @@ import {
   cn,
   DialogExit,
   driftBeneath,
+  focusQuietly,
   Hold,
   paneSlide,
   useEdgeBack,
@@ -1430,7 +1431,7 @@ export function Workspace({
       if (searching.current) {
         focusSearch(search.current);
       } else {
-        (selectedRow.current ?? rail.current)?.focus({ preventScroll: true });
+        focusQuietly(selectedRow.current ?? rail.current);
       }
       searching.current = false;
     } else if (activePane.current?.contains(document.activeElement) !== true) {
@@ -1438,7 +1439,7 @@ export function Workspace({
       // Nor the Back of a chat on its way out.
       const button =
         banner.current === null && !rootActive ? chatBack.current : null;
-      (button ?? activePane.current)?.focus({ preventScroll: true });
+      focusQuietly(button ?? activePane.current);
     }
   }, [activePane, page, route, shown, focusView, wide, rootActive]);
 

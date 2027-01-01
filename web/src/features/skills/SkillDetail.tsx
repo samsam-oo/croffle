@@ -9,7 +9,6 @@ import {
 
 import { t } from "../../i18n";
 import { Badge, Button, DetailDialog } from "../../ui";
-import type { Bot } from "../connection";
 import {
   documentDate,
   DocumentText,
@@ -121,8 +120,6 @@ export function SkillDetail({
   engineKey,
   online,
   id,
-  bots,
-  botId,
   revision,
   returnFocus,
   onChanged,
@@ -132,9 +129,6 @@ export function SkillDetail({
   readonly engineKey: string;
   readonly online: boolean;
   readonly id: number;
-  readonly bots: readonly Bot[];
-  /** The bot the chat shows. */
-  readonly botId: number | undefined;
   /** Reads it again when it changes. */
   readonly revision: unknown;
   readonly returnFocus: RefObject<HTMLElement | null>;
@@ -211,8 +205,6 @@ export function SkillDetail({
             engineKey={engineKey}
             online={online}
             skill={skill}
-            bots={bots}
-            botId={botId}
             onChanged={(next) => {
               accept(next);
               setOffset(0);

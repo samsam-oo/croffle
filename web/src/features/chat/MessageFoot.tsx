@@ -1,8 +1,8 @@
-import { Ellipsis, type LucideIcon } from "lucide-react";
+import { Check, Ellipsis, type LucideIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 
 import { useLocale, useT } from "../../i18n";
-import { Button, cn, Tooltip } from "../../ui";
+import { Button, cn, Tooltip, useSecondPress } from "../../ui";
 import type { MessageMenuEvent } from "./MessageText";
 import { clockTime, exactTime } from "./messageTime";
 
@@ -18,6 +18,8 @@ export interface MessageAction {
   readonly icon: LucideIcon;
   /** Has a button of its own in the bar; the others are under More. */
   readonly bar?: boolean;
+  /** Cannot be undone: its button in the bar acts on the second press. */
+  readonly final?: boolean;
   /** Why it cannot be done now, which is told instead of doing it. */
   readonly blocked?: string | undefined;
   readonly run: () => void;
@@ -104,6 +106,23 @@ function BarButton({
   );
 }
 
+/** One that acts on the second press, and shows a check until then. */
+function FinalButton({
+  label,
+  icon,
+  run,
+}: Pick<MessageAction, "label" | "icon" | "run">) {
+  const t = useT();
+  const { asking, props } = useSecondPress(run);
+  return (
+    <BarButton
+      {...props}
+      label={asking ? t("ui.secondPress.of", { action: label }) : label}
+      icon={asking ? Check : icon}
+    />
+  );
+}
+
 /**
  * The line under a message: its `state`, which is its time or what became of
  * sending it, and, while the pointer or the keyboard is on the message, the
@@ -149,17 +168,21 @@ export function MessageFoot({
             `,
         )}
       >
-        {actions.map(({ id, label, hint, icon, run }) => (
-          <BarButton
-            key={id}
-            label={hint ?? label}
-            {...(hint === undefined
-              ? {}
-              : { "aria-labelledby": undefined, "aria-label": label })}
-            icon={icon}
-            onClick={run}
-          />
-        ))}
+        {actions.map(({ id, label, hint, icon, final, run }) =>
+          final === true ? (
+            <FinalButton key={id} label={label} icon={icon} run={run} />
+          ) : (
+            <BarButton
+              key={id}
+              label={hint ?? label}
+              {...(hint === undefined
+                ? {}
+                : { "aria-labelledby": undefined, "aria-label": label })}
+              icon={icon}
+              onClick={run}
+            />
+          ),
+        )}
         {onMore === undefined ? null : (
           <BarButton
             label={t("chat.message.more")}

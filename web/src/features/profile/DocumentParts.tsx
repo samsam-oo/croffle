@@ -46,6 +46,7 @@ export function DocumentText({
         <p
           className="
             text-sm wrap-anywhere whitespace-pre-wrap text-muted-foreground
+            select-text
           "
         >
           <PlainText text={summary} />

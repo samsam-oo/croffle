@@ -7,6 +7,8 @@ export default {
   "ui.discard.detail": "저장하지 않은 내용은 사라져요.",
   "ui.discard.keep": "계속 편집",
   "ui.discard.confirm": "버리기",
+  "ui.secondPress": "확인",
+  "ui.secondPress.of": "확인: {action}",
   "ui.settings.returnToChat": "채팅으로 돌아가기",
   "ui.settings.previous": "설정에서 뒤로",
   "ui.settings.next": "설정에서 앞으로",

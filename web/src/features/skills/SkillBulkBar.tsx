@@ -1,37 +1,19 @@
-import { Moon, Power, Trash2, Users, X, type LucideIcon } from "lucide-react";
+import { Moon, Power, Trash2, X, type LucideIcon } from "lucide-react";
 import { useState } from "react";
 
 import { t } from "../../i18n";
-import {
-  Button,
-  cn,
-  ConfirmDialog,
-  Dialog,
-  DialogBody,
-  DialogCancel,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-  type ButtonProps,
-} from "../../ui";
-import type { Bot } from "../connection";
-import type { SkillBatch, SkillVisibility } from "./api";
-import { SkillScopeChoices } from "./SkillSharing";
+import { Button, cn, ConfirmDialog, type ButtonProps } from "../../ui";
+import type { SkillBatch } from "./api";
 
 /** One thing to do with all chosen skills; its text goes below on a phone. */
 function Action({
   icon: Icon,
   label,
-  short = label,
   wide,
   ...props
 }: Omit<ButtonProps, "variant" | "size" | "className" | "children"> & {
   readonly icon: LucideIcon;
   readonly label: string;
-  readonly short?: string;
   readonly wide: boolean;
 }) {
   return (
@@ -53,7 +35,7 @@ function Action({
       {...props}
     >
       <Icon aria-hidden="true" className={cn(wide ? "size-4" : "size-5")} />
-      {wide ? label : short}
+      {label}
     </Button>
   );
 }
@@ -99,99 +81,9 @@ function Delete({
   );
 }
 
-/** Chooses anew which bots use them; what each has now is not shown. */
-function ChangeBots({
-  count,
-  bots,
-  disabled,
-  wide,
-  onRun,
-}: {
-  readonly count: number;
-  readonly bots: readonly Bot[];
-  readonly disabled: boolean;
-  readonly wide: boolean;
-  readonly onRun: (batch: SkillBatch) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [visibility, setVisibility] = useState<SkillVisibility | null>(null);
-  const [botIds, setBotIds] = useState<readonly number[]>([]);
-  const live = botIds.filter((id) => bots.some((bot) => bot.id === id));
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (next) {
-          setVisibility(null);
-          setBotIds([]);
-        }
-      }}
-    >
-      <DialogTrigger asChild>
-        <Action
-          icon={Users}
-          label={t("skills.bulk.bots")}
-          short={t("skills.bulk.bots.short")}
-          wide={wide}
-          disabled={disabled}
-        />
-      </DialogTrigger>
-      <DialogContent
-        onKeyDown={(event) => {
-          event.stopPropagation();
-        }}
-      >
-        <DialogHeader>
-          <DialogTitle>{t("skills.bulk.bots")}</DialogTitle>
-          <DialogDescription>
-            {t("skills.bulk.bots.detail", { count })}
-          </DialogDescription>
-        </DialogHeader>
-        <DialogBody>
-          <SkillScopeChoices
-            visibility={visibility}
-            botIds={botIds}
-            bots={bots}
-            owner="each"
-            disabled={disabled}
-            onChange={(next, ids) => {
-              setVisibility(next);
-              setBotIds(ids);
-            }}
-          />
-        </DialogBody>
-        <DialogFooter>
-          <DialogCancel />
-          <Button
-            disabled={
-              disabled ||
-              visibility === null ||
-              (visibility === "selected" && live.length === 0)
-            }
-            onClick={() => {
-              if (visibility === null) return;
-              setOpen(false);
-              onRun({
-                action: "visibility",
-                ...(visibility === "selected"
-                  ? { visibility, bot_ids: live }
-                  : { visibility }),
-              });
-            }}
-          >
-            {t("skills.bulk.bots.apply")}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
 /** What to do with all chosen skills at once. */
 export function SkillBulkBar({
   count,
-  bots,
   wide,
   online,
   busy,
@@ -199,7 +91,6 @@ export function SkillBulkBar({
   onClear,
 }: {
   readonly count: number;
-  readonly bots: readonly Bot[];
   readonly wide: boolean;
   readonly online: boolean;
   readonly busy: boolean;
@@ -245,13 +136,6 @@ export function SkillBulkBar({
         onClick={() => {
           onRun({ action: "disable" });
         }}
-      />
-      <ChangeBots
-        count={count}
-        bots={bots}
-        disabled={disabled}
-        wide={wide}
-        onRun={onRun}
       />
       <Delete count={count} disabled={disabled} wide={wide} onRun={onRun} />
       <Button

@@ -26,6 +26,7 @@ import { t } from "../i18n";
 import { Button } from "./button";
 import { cn } from "./cn";
 import { Input } from "./input";
+import { focusQuietly } from "./landing";
 import {
   browserMoved,
   clearSlide,
@@ -376,9 +377,9 @@ function focusTarget(element: HTMLElement) {
     : element.querySelector<HTMLElement>(FOCUSABLE);
   if (control === null) {
     element.tabIndex = -1;
-    element.focus({ preventScroll: true });
+    focusQuietly(element);
   } else {
-    control.focus({ preventScroll: true });
+    focusQuietly(control);
   }
 }
 

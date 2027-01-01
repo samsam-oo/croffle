@@ -845,8 +845,8 @@ function ServerRow({
   readonly saving: boolean;
   /** Its name, target, and caller are being saved. */
   readonly updating: boolean;
-  /** What was saved last, if that was of this server. */
-  readonly saved: Step | null;
+  /** The last access chosen here was saved. */
+  readonly saved: boolean;
   readonly bots: readonly Bot[];
   readonly labels: ReadonlyMap<number, string>;
   /** The section its dialog shows, or null while that is closed. */
@@ -873,12 +873,11 @@ function ServerRow({
   /** Closes the dialog, with any question in it. */
   readonly onClose: () => void;
   readonly onAssign: (access: api.Access) => void;
-  /** Saves the server as entered; `done` runs once the engine did. */
+  /** Saves the server as entered, which then closes the dialog. */
   readonly onUpdate: (
     name: string,
     target: api.Target,
     nodeId: number | undefined,
-    done: () => void,
   ) => void;
   readonly onRemove: () => void;
   readonly onReloadSignIn: () => void;
@@ -981,7 +980,7 @@ function ServerRow({
 
   let status = "";
   if (saving) status = t("mcp.saving");
-  else if (saved === "assign") status = t("mcp.saved");
+  else if (saved) status = t("mcp.saved");
 
   /** What is being done to it, which its row shows over the sign-in. */
   let work: string | null = null;
@@ -1119,13 +1118,8 @@ function ServerRow({
                   (waiting || (signIn?.status ?? "none") !== "none")
                 }
                 saving={updating}
-                saved={saved === "update"}
                 onDraft={setEdited}
-                onSave={(next, to, nodeId) => {
-                  onUpdate(next, to, nodeId, () => {
-                    setEdited(NO_SERVER_DRAFT);
-                  });
-                }}
+                onSave={onUpdate}
               />
             ) : (
               <div className="flex flex-col gap-2">
@@ -1186,7 +1180,7 @@ function ServerRow({
  * tool. A server is added in a dialog, which stays open while the engine
  * registers it, for the chosen bots only; access changes save at once (one
  * request at a time, the newest choice last), its name and how it is reached
- * with a button, and removal asks first. A server
+ * with a button that closes the dialog, and removal asks first. A server
  * the engine calls may be signed in to with OAuth, one sign-in shared by its
  * bots; its outcome arrives through the RPC subscription. Reloads
  * when any device changes the servers or a sign-in (`revision`); the servers
@@ -1238,8 +1232,8 @@ export function McpPage({
     show,
     close,
   } = useSettingsSheet(MCP_TARGET);
-  /** What is open now, for a removal that ends later. */
-  const opened = useRef({ openId, close });
+  /** What is open now, for a change that ends later. */
+  const opened = useRef({ openId, openView, close });
   const [asking, setAsking] = useState<{
     id: string;
     question: Question;
@@ -1254,7 +1248,8 @@ export function McpPage({
   const [edits, setEdits] = useState<ReadonlyMap<string, api.Access>>(
     () => new Map(),
   );
-  const [saved, setSaved] = useState<{ id: string; step: Step } | null>(null);
+  /** The server whose access was saved last. */
+  const [savedId, setSavedId] = useState<string | null>(null);
   const [failure, setFailure] = useState<{ id: string; key: PlainKey } | null>(
     null,
   );
@@ -1287,8 +1282,8 @@ export function McpPage({
   }
 
   useLayoutEffect(() => {
-    opened.current = { openId, close };
-  }, [openId, close]);
+    opened.current = { openId, openView, close };
+  }, [openId, openView, close]);
 
   useLayoutEffect(() => {
     opening.current += 1;
@@ -1565,7 +1560,7 @@ export function McpPage({
         // A newer choice of the same server is sent next; this one is done.
         if (unsaved.current.get(serverId) === access) {
           unsaved.current.delete(serverId);
-          setSaved({ id: serverId, step: "assign" });
+          setSavedId(serverId);
           setFailure((current) => (current?.id === serverId ? null : current));
         }
         setServers(list);
@@ -1591,7 +1586,7 @@ export function McpPage({
   const assign = (server: api.McpServer, access: api.Access) => {
     unsaved.current.set(server.id, access);
     setEdits(new Map(unsaved.current));
-    setSaved(null);
+    setSavedId(null);
     setNote(null);
     setFailure((current) => (current?.id === server.id ? null : current));
     flush();
@@ -1609,7 +1604,7 @@ export function McpPage({
     begin(target, step);
     setFailure(null);
     setNote(null);
-    setSaved(null);
+    setSavedId(null);
     task().then(
       (list) => {
         setServers(list);
@@ -1655,7 +1650,6 @@ export function McpPage({
     name: string,
     target: api.Target,
     nodeId: number | undefined,
-    done: () => void,
   ) => {
     const moved = !api.isAt(server, target, nodeId);
     run(
@@ -1663,9 +1657,10 @@ export function McpPage({
       "update",
       () => api.updateServer(engineKey, server, name, target, nodeId),
       () => {
-        setSaved({ id: server.id, step: "update" });
         setNote(t("mcp.note.saved", { name }));
-        done();
+        // Another section or server may be open since.
+        const now = opened.current;
+        if (now.openId === server.id && now.openView === "edit") now.close();
         if (!moved) return;
         // Its sign-in was for the old address and ended with it.
         forgetLink(server.id);
@@ -1824,7 +1819,7 @@ export function McpPage({
                   updating={
                     pending?.id === server.id && pending.step === "update"
                   }
-                  saved={saved?.id === server.id ? saved.step : null}
+                  saved={savedId === server.id}
                   bots={bots}
                   labels={labels}
                   detail={openId === server.id ? detail : null}
@@ -1854,8 +1849,8 @@ export function McpPage({
                   onAssign={(access) => {
                     assign(server, access);
                   }}
-                  onUpdate={(name, target, nodeId, done) => {
-                    update(server, name, target, nodeId, done);
+                  onUpdate={(name, target, nodeId) => {
+                    update(server, name, target, nodeId);
                   }}
                   onRemove={() => {
                     remove(server);

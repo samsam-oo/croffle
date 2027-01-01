@@ -233,6 +233,7 @@ export function AskCard({
       aria-busy={phase === "sending"}
       className="
         flex min-w-0 flex-col gap-4 rounded-xl bg-surface-raised px-4 py-3
+        select-text
         focus-visible:outline-2 focus-visible:outline-offset-2
         focus-visible:outline-ring
       "

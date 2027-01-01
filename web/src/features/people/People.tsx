@@ -385,10 +385,13 @@ export function usePeople(
       async () => {
         try {
           await post(key, action);
-        } finally {
+        } catch (reason) {
           // Refused, it may tell whose server is older.
           await rooms.refresh();
+          throw reason;
         }
+        // The form that asked for it does not wait for the list.
+        void rooms.refresh();
       },
       (reason) => problem(reason, action),
       undefined,
@@ -411,9 +414,11 @@ export function usePeople(
               async () => {
                 const reply = await changeAccount(key, action);
                 if (action.op === "suspend") await refresh();
-                else if (action.op === "update")
-                  await Promise.all([users.refresh(), rooms.refresh()]);
-                else if (action.op === "role" || action.op === "transfer")
+                else if (action.op === "update") {
+                  // Its form closes at once.
+                  void users.refresh();
+                  void rooms.refresh();
+                } else if (action.op === "role" || action.op === "transfer")
                   await users.refresh();
                 return reply;
               },
@@ -438,9 +443,18 @@ export function usePeople(
             await change(
               async () => {
                 const id = await changeContacts(key, action);
-                if (action.op === "chat" || action.op === "expand") {
+                if (
+                  action.op === "request" ||
+                  action.op === "grant" ||
+                  action.op === "revoke" ||
+                  action.op === "expand"
+                ) {
+                  // Asked for in a dialog, which closes at once.
+                  void social.refresh();
+                  void rooms.refresh();
+                } else if (action.op === "chat") {
                   const snapshot = await rooms.refresh();
-                  if (action.op === "chat" && action.direct) {
+                  if (action.direct) {
                     // A room ID alone does not confirm the requested audience.
                     const local = snapshot?.rooms.find(
                       (item) => item.room.id === id,
@@ -463,11 +477,7 @@ export function usePeople(
                     )
                       throw invalid();
                   }
-                } else if (
-                  action.op === "revoke" ||
-                  action.op === "block" ||
-                  action.op === "remove"
-                ) {
+                } else if (action.op === "block" || action.op === "remove") {
                   await Promise.all([social.refresh(), rooms.refresh()]);
                 } else await social.refresh();
                 return id;

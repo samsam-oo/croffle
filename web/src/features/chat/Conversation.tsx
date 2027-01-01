@@ -54,6 +54,7 @@ import {
   cn,
   useParked,
   useWorkspaceShortcut,
+  whileMarked,
   type MenuEvent,
 } from "../../ui";
 import { JobLogs } from "../jobs/JobLogs";
@@ -105,7 +106,7 @@ import { JobNote } from "./JobNote";
 import { Kept, KeptList } from "./kept";
 import { Lane } from "./Lane";
 import { DimContext, LogItem } from "./LogItem";
-import { messageAt, whileMarked } from "./linked";
+import { messageAt } from "./linked";
 import { LoadFailed, LogNotice } from "./LogNotice";
 import {
   addresseesOf,

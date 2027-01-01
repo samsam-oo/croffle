@@ -2,7 +2,12 @@ import { XIcon } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { listFormat, t, type PlainKey } from "../../i18n";
-import { Button, SettingsGroup, SettingsSection } from "../../ui";
+import {
+  Button,
+  ConfirmButton,
+  SettingsGroup,
+  SettingsSection,
+} from "../../ui";
 import { ContextRows, contextSummary } from "./ChannelContext";
 import { MemoryRows, sharingSummary } from "./ChannelMemory";
 import {
@@ -660,11 +665,13 @@ export function ChannelRules({
             ]}
             action={
               room === "" ? null : (
-                <Button
+                <ConfirmButton
                   size="sm"
                   variant="secondary"
                   disabled={disabled}
-                  onClick={() => {
+                  subject={own}
+                  instant={own === undefined}
+                  onConfirm={() => {
                     if (own === undefined) {
                       save(config.rules);
                       return;
@@ -680,7 +687,7 @@ export function ChannelRules({
                   {own === undefined
                     ? t("channelRules.scope.set")
                     : t("channelRules.scope.remove")}
-                </Button>
+                </ConfirmButton>
               )
             }
             disabled={false}

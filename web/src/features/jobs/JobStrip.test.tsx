@@ -101,9 +101,9 @@ describe("the strip", () => {
     expect(
       screen.getAllByRole("listitem").map((row) => row.textContent),
     ).toEqual([
-      "Links1m 00sView logStop",
-      "Images3sView logStop",
-      "TextsDone · 38sView logStop",
+      "Links1m 00sView logStopConfirm",
+      "Images3sView logStopConfirm",
+      "TextsDone · 38sView logStopConfirm",
     ]);
     await wait(1000);
     expect(strip()).toHaveTextContent("1m 01s");
@@ -115,19 +115,24 @@ describe("the strip", () => {
     expect(screen.queryByRole("listitem")).toBeNull();
   });
 
-  it("asks once to stop, and tells a failure in the row", async () => {
+  it("stops once after asking, and tells a failure in the row", async () => {
     const store = new JobStore("key");
     tell(store, 1, "running");
     show(store);
     await press("1 background task running");
     answers = () => Response.json({ error: "unavailable" }, { status: 503 });
     await press("Stop: Links");
+    expect(fetched).not.toHaveBeenCalled();
+    await wait(300);
+    await press("Confirm: Stop: Links");
     const row = screen.getByRole("listitem");
     expect(within(row).getByRole("alert")).toHaveTextContent(
       "Could not stop it. Try again.",
     );
     answers = () => Response.json(job("stopping"));
     await press("Stop: Links");
+    await wait(300);
+    await press("Confirm: Stop: Links");
     expect(screen.queryByRole("alert")).toBeNull();
     const button = screen.getByRole("button", { name: "Stopping: Links" });
     expect(button).toHaveAttribute("aria-disabled", "true");

@@ -33,10 +33,7 @@ export function PrivacyPage({ telemetry }: { readonly telemetry: Telemetry }) {
   };
 
   return (
-    <SettingsSection
-      title={t("settings.privacy")}
-      description={t("ai.privacy.note")}
-    >
+    <SettingsSection title={t("settings.privacy")}>
       <SettingsGroup>
         <SettingsRow
           id="reports"

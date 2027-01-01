@@ -5,10 +5,8 @@ import {
   actOnSkill,
   batchSkills,
   createSkill,
-  demoteSkill,
   listSkills,
   readSkill,
-  setSkillVisibility,
   skillProblem,
   updateSkill,
   type Skill,
@@ -151,98 +149,29 @@ describe("skill management data", () => {
     expect(sent).toHaveLength(1);
   });
 
-  it("does not turn every current chosen bot into future-all, and keeps activation and original owner", async () => {
-    const sent = serve(SKILL);
-    await expect(
-      setSkillVisibility(KEY, SKILL, "selected", [2, 1]),
-    ).resolves.toEqual(SKILL);
-    expect(sent).toEqual([
-      {
-        op: "visibility",
-        id: 7,
-        version: 3,
-        visibility: "selected",
-        bot_ids: [2, 1],
-      },
-    ]);
-  });
-
-  it("retains an empty explicit selection after its original bot is deleted", async () => {
-    const orphan = {
+  it("creates a skill for its bot alone, and confirms no wider one", async () => {
+    const own = {
       ...SKILL,
-      bot_id: null,
-      visibility: "all" as const,
+      shared: false,
+      visibility: "owner" as const,
       bot_ids: null,
     };
-    const selected = {
-      ...orphan,
-      visibility: "selected" as const,
-      bot_ids: [],
+    const fields = {
+      title: SKILL.title,
+      summary: SKILL.summary,
+      content: "List decisions.",
+      enabled: true,
+      bot_id: 1,
     };
-    const sent = serve(selected);
-    await expect(
-      setSkillVisibility(KEY, orphan, "selected", []),
-    ).resolves.toEqual(selected);
-    expect(sent).toEqual([
-      {
-        op: "visibility",
-        id: 7,
-        version: 3,
-        visibility: "selected",
-        bot_ids: [],
-      },
-    ]);
-  });
-
-  it("creates an exact chosen assignment, without a competing legacy flag", async () => {
-    const sent = serve(SKILL);
-    await expect(
-      createSkill(KEY, {
-        title: SKILL.title,
-        summary: SKILL.summary,
-        content: "List decisions.",
-        enabled: true,
-        visibility: "selected",
-        bot_ids: [1, 2],
-        bot_id: 1,
-      }),
-    ).resolves.toEqual(SKILL);
-    expect(sent).toEqual([
-      {
-        op: "create",
-        title: SKILL.title,
-        summary: SKILL.summary,
-        content: "List decisions.",
-        enabled: true,
-        visibility: "selected",
-        bot_ids: [1, 2],
-        bot_id: 1,
-      },
-    ]);
-  });
-
-  it("keeps legacy creation available without changing its all-bots meaning", async () => {
-    const all = { ...SKILL, visibility: "all" as const, bot_ids: null };
-    const sent = serve(all);
-    await expect(
-      createSkill(KEY, {
-        title: SKILL.title,
-        summary: SKILL.summary,
-        content: "List decisions.",
-        enabled: true,
-        shared: true,
-      }),
-    ).resolves.toEqual(all);
-    expect(sent).toEqual([
-      {
-        op: "create",
-        title: SKILL.title,
-        summary: SKILL.summary,
-        content: "List decisions.",
-        enabled: true,
-        shared: true,
-      },
-    ]);
+    const sent = serve(own);
+    await expect(createSkill(KEY, fields)).resolves.toEqual(own);
+    expect(sent).toEqual([{ op: "create", visibility: "owner", ...fields }]);
+    for (const wider of [SKILL, { ...own, bot_id: 2 }]) {
+      serve(wider);
+      await expect(createSkill(KEY, fields)).rejects.toMatchObject({
+        code: "invalid",
+      });
+    }
   });
 
   it.each([
@@ -266,44 +195,16 @@ describe("skill management data", () => {
     },
   );
 
-  it.each([
-    { ids: [1, 1] },
-    { ids: [0] },
-    { ids: [Number.MAX_SAFE_INTEGER + 1] },
-    { ids: Array.from({ length: 257 }, (_, i) => i + 1) },
-  ])("never sends invalid selected IDs: %o", async ({ ids }) => {
-    const sent = serve(SKILL);
-    await expect(
-      setSkillVisibility(KEY, SKILL, "selected", ids),
-    ).rejects.toMatchObject({ code: "invalid" });
-    expect(sent).toEqual([]);
-  });
-
-  it.each([
-    { visibility: "all", bot_ids: null },
-    { bot_ids: [1] },
-    { enabled: false },
-    { bot_id: 2 },
-    { id: 8 },
-  ])("does not confirm a different scope change: %o", async (change) => {
-    serve({ ...SKILL, ...change });
-    await expect(
-      setSkillVisibility(KEY, SKILL, "selected", [1, 2]),
-    ).rejects.toMatchObject({ code: "invalid" });
-  });
-
   it("preserves the exact stale revision and surfaces the conflict without retrying", async () => {
     const sent = serve({ error: "conflict" }, 409);
-    await expect(setSkillVisibility(KEY, SKILL, "all")).rejects.toMatchObject({
+    await expect(actOnSkill(KEY, SKILL, "enable")).rejects.toMatchObject({
       status: 409,
       code: "conflict",
     });
-    expect(sent).toEqual([
-      { op: "visibility", id: 7, version: 3, visibility: "all" },
-    ]);
+    expect(sent).toEqual([{ op: "enable", id: 7, version: 3 }]);
   });
 
-  it("retains edit, activation, and orphan reassignment request semantics", async () => {
+  it("sends an edit and an activation without touching who uses the skill", async () => {
     let sent = serve({ ...SKILL, version: 4, enabled: false });
     await updateSkill(KEY, SKILL, { content: "New steps." }, false);
     expect(sent).toEqual([
@@ -318,15 +219,6 @@ describe("skill management data", () => {
     sent = serve({ ...SKILL, enabled: false });
     await actOnSkill(KEY, SKILL, "disable");
     expect(sent).toEqual([{ op: "disable", id: 7, version: 3 }]);
-    sent = serve({
-      ...SKILL,
-      shared: false,
-      visibility: "owner",
-      bot_ids: null,
-      bot_id: 2,
-    });
-    await demoteSkill(KEY, { ...SKILL, bot_id: null }, 2);
-    expect(sent).toEqual([{ op: "demote", id: 7, version: 3, bot_id: 2 }]);
   });
 
   it("reads only the exact skill and revision requested", async () => {

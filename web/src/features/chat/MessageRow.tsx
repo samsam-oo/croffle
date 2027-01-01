@@ -3,6 +3,7 @@ import {
   useRef,
   useState,
   type FocusEvent,
+  type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
   type Ref,
@@ -14,6 +15,9 @@ import { Lane } from "./Lane";
 import { DimContext, LogItem } from "./LogItem";
 import { MessageFoot, type MessageBar } from "./MessageFoot";
 import { useSwipeReply } from "./useSwipeReply";
+
+/** What the keyboard is on, not what the page focused by itself. */
+const KEYBOARD = ":focus-visible:not([data-quiet-focus])";
 
 /**
  * Whether the pointer is on what `column` holds, or in a gap between that,
@@ -89,6 +93,7 @@ export function MessageRow({
   readonly children: ReactNode;
 }) {
   const [hovered, setHovered] = useState(false);
+  /** The keyboard is on it. */
   const [focused, setFocused] = useState(false);
   const [menu, setMenu] = useState(false);
   // Not on one that is about to go.
@@ -112,7 +117,15 @@ export function MessageRow({
             setHovered(false);
           },
           onFocus: (event: FocusEvent) => {
-            if (event.target.matches(":focus-visible")) setFocused(true);
+            if (event.target.matches(KEYBOARD)) setFocused(true);
+          },
+          // One that a notification led to has it from the first key on.
+          onKeyDown: (event: KeyboardEvent) => {
+            if (
+              event.target instanceof Element &&
+              event.target.matches(KEYBOARD)
+            )
+              setFocused(true);
           },
           onBlur: (event: FocusEvent) => {
             if (!event.currentTarget.contains(event.relatedTarget)) {

@@ -25,8 +25,9 @@ import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
 import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import * as domainRpc from "../connection/domainRpc";
 import { setLocale } from "../../i18n";
+import { pressTwice } from "../../test/press";
 import { PNG } from "../../test/socket";
-import { Input } from "../../ui";
+import { Button, focusQuietly, Input } from "../../ui";
 import type {
   Bot,
   ChatEvent,
@@ -1100,7 +1101,10 @@ describe("Conversation", () => {
     const engine = engineWith({ events: streamed, cancel });
     const { rerender } = render(<Conversation engine={engine} bot={bot} />);
 
-    await user.click(screen.getByRole("button", { name: "Stop the reply" }));
+    await pressTwice(
+      user,
+      screen.getByRole("button", { name: "Stop the reply" }),
+    );
     expect(cancel).toHaveBeenCalledExactlyOnceWith(
       bot.sessionId,
       started.cursor,
@@ -1673,7 +1677,10 @@ describe("Conversation", () => {
     expect(screen.getByText("Replying")).toBeInTheDocument();
 
     // Stop still ends the open turn, not a follow-up.
-    await user.click(screen.getByRole("button", { name: "Stop the reply" }));
+    await pressTwice(
+      user,
+      screen.getByRole("button", { name: "Stop the reply" }),
+    );
     expect(engine.cancel).toHaveBeenCalledExactlyOnceWith(
       bot.sessionId,
       started.cursor,
@@ -1702,7 +1709,10 @@ describe("Conversation", () => {
     await waitFor(() => {
       expect(items[4]).toHaveTextContent("Violets");
     });
-    await user.click(screen.getByRole("button", { name: "Stop the reply" }));
+    await pressTwice(
+      user,
+      screen.getByRole("button", { name: "Stop the reply" }),
+    );
     expect(engine.cancel).toHaveBeenLastCalledWith(bot.sessionId, next.cursor);
   });
 
@@ -2261,6 +2271,34 @@ describe("Conversation with images in several messages", () => {
 });
 
 describe("Conversation message links", () => {
+  it.each([
+    ["the page itself put it on the pane", "main", true],
+    ["the page itself put it on Back", "button", true],
+    ["the user is on a control of the pane", "button", false],
+  ] as const)("with the focus where %s", (_where, role, moves) => {
+    const sent = event("user", { text: "the linked words" });
+    render(
+      <main tabIndex={-1}>
+        <Button>Back</Button>
+        <Conversation engine={engineWith({ events: [sent] })} bot={bot} />
+      </main>,
+    );
+    const before =
+      role === "main"
+        ? screen.getByRole("main")
+        : screen.getByRole("button", { name: "Back" });
+    if (moves) focusQuietly(before);
+    else before.focus();
+    window.history.replaceState(
+      null,
+      "",
+      `/chats/10/messages/${String(sent.cursor)}`,
+    );
+    fireEvent.popState(window);
+    expect(bubble("the linked words")).toHaveAttribute("aria-current", "true");
+    expect(moves ? bubble("the linked words") : before).toHaveFocus();
+  });
+
   it("copies a clean link to a user message by right click and keyboard", async () => {
     const user = userEvent.setup();
     const sent = event("user", { text: "What time is it?" });
@@ -2481,7 +2519,10 @@ describe("Stopping a reply with Escape", () => {
 
   it("does not ask again for a reply the Stop button is stopping", async () => {
     const { engine, user } = replying();
-    await user.click(screen.getByRole("button", { name: "Stop the reply" }));
+    await pressTwice(
+      user,
+      screen.getByRole("button", { name: "Stop the reply" }),
+    );
     await user.keyboard("{Escape}");
     expect(engine.cancel).toHaveBeenCalledOnce();
   });
@@ -4198,7 +4239,10 @@ describe("Conversation in a group", () => {
       ),
     ).toEqual(["@Ada", "@Ann"]);
     expect(screen.queryByRole("button", { name: "Stop the reply" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Stop all replies" }));
+    await pressTwice(
+      user,
+      screen.getByRole("button", { name: "Stop all replies" }),
+    );
     expect(cancel).toHaveBeenCalledOnce();
     expect(cancel).toHaveBeenCalledWith(50n, expect.any(BigInt));
   });
@@ -5099,7 +5143,10 @@ describe("Conversation with a guest", () => {
       />,
     );
     expect(entries()[0]).toHaveTextContent("YouTo Ada@Ada look");
-    await user.click(screen.getByRole("button", { name: "Stop the reply" }));
+    await pressTwice(
+      user,
+      screen.getByRole("button", { name: "Stop the reply" }),
+    );
     expect(cancel).toHaveBeenCalledExactlyOnceWith(
       bot.sessionId,
       started.cursor,
@@ -5472,7 +5519,11 @@ describe("Conversation with messages on their way", () => {
     await press("Send again");
     expect(engine.retrySend).toHaveBeenCalledExactlyOnceWith(failed.id);
     expect(log()).toHaveFocus();
-    await press("Discard");
+    pointAt("hello");
+    await pressTwice(
+      user,
+      within(log()).getByRole("button", { name: "Discard" }),
+    );
     expect(engine.discardSend).toHaveBeenCalledExactlyOnceWith(failed.id);
 
     const field = screen.getByRole("textbox", { name: "Message" });

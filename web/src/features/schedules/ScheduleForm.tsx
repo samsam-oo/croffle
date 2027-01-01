@@ -321,11 +321,11 @@ export function ScheduleForm({
     setBusy(true);
     save()
       .then(onSaved, async (error: unknown) => {
+        setFailure(failureOf(base === null, error));
         // What the engine has may differ from what is shown here.
         const all = await onReload();
         const latest = all?.find((entry) => entry.id === base?.id);
         if (latest !== undefined) setBase(latest);
-        setFailure(failureOf(base === null, error));
       })
       .finally(() => {
         working.current = false;

@@ -210,15 +210,18 @@ bot (proposed [ADR 0359](adr/0359-shared-skills.md)):
 **In the table** you can search, show only skills that are on or off, that one bot
 can use or that have a certain scope, and sort by last change or title. Turn a
 skill on or off right in its row. To change several, select them, also on more
-than one page, and turn them on or off, choose their bots or delete them
+than one page, and turn them on or off or delete them
 together. Another search, filter or order clears the selection. A skill that
 cannot be changed, such as one that is too long or was changed meanwhile, stays
 as it is and stays selected; the others are changed.
 
-**New skill** asks for a title, when to use the skill, and the steps. You choose
-which bots use it. Open a skill to turn it on or off,
-edit or delete it, or to change
-[whether all bots have it](#promote-or-demote-a-skill).
+**New skill** asks for a title, when to use the skill, and the steps. It is for one
+bot alone: in a bot's profile for that bot, under Settings for the bot you pick in
+the form (proposed
+[0408](adr/0408-dangerous-buttons-ask-in-place-and-other-web-fixes.md)). Open a
+skill to turn it on or off, edit or delete it. The app shows which bots use a skill
+but does not change that; an edit keeps it. To give a skill to all bots, ask a bot
+to [promote it](#promote-or-demote-a-skill).
 
 - **What you do here needs no card,** even with the bot's "Skills" approval on
   Manual: it is your own decision. Read a text before you turn it on.
@@ -1917,11 +1920,13 @@ this skill."
 
 ##### Promote or demote a skill
 
-- **Use for all bots** (`promote`) shares an owner-only skill. It stays on or
+Ask a bot, or use the engine's API; the app has no choice for it.
+
+- **For all bots** (`promote`) shares an owner-only skill. It stays on or
   off as it was. Its links to the bot's notes are removed; text and versions
   stay. For safety, promoting an already selected skill is a no-op; use
   the explicit API `visibility:"all"` operation to expand it.
-- **Use for one bot only** (`demote`) gives a shared skill to one bot, by default
+- **For one bot only** (`demote`) gives a shared skill to one bot, by default
   the one it came from. All others stop using it. If that bot is deleted, choose
   another.
 
@@ -4994,8 +4999,8 @@ requests, replies and step names only, so check from time to time:
    ask.
 4. If you turn on a "(proposed update)", turn the original off.
    Otherwise both apply.
-5. If a skill suits all your bots, choose
-   [**Use for all bots**](#promote-or-demote-a-skill).
+5. If a skill suits all your bots, ask the bot to
+   [promote it](#promote-or-demote-a-skill).
 
 To reject a skill for good, delete it; then it is not
 proposed again. To read each new skill before it applies, turn off

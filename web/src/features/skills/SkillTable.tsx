@@ -180,6 +180,7 @@ export function SkillTable({
       aria-label={t("settings.page.skills")}
       className="
         w-full table-fixed border-separate border-spacing-0 text-left text-sm
+        select-none
       "
     >
       <thead className="text-xs text-muted-foreground">

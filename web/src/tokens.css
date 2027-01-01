@@ -965,6 +965,31 @@
   }
 }
 
+/*
+ * What a notification, a link or a search result leads to (ui/landing.ts).
+ * Its focus ring is left out until a key is pressed, and a card that is meant
+ * has the ring of a linked message once, which fades away.
+ */
+@layer utilities {
+  [data-quiet-focus]:focus-visible:not([aria-current="true"]) {
+    outline: none;
+  }
+
+  [data-highlight][data-highlight] {
+    transition: box-shadow 300ms var(--ease-standard);
+  }
+
+  [data-highlight][data-highlight="on"] {
+    box-shadow:
+      0 0 0 2px var(--background),
+      0 0 0 4px var(--primary);
+
+    @media (forced-colors: active) {
+      outline: 2px solid Highlight;
+    }
+  }
+}
+
 /* Text fields match :focus-visible even after a tap. On a phone, deepen
  * the fill behind the native caret instead. Leave validation rings, list
  * selection and the transparent field over mention highlights alone. */
@@ -3557,6 +3582,56 @@
 
   * {
     scrollbar-width: thin;
+  }
+
+  /*
+   * As in a native app, a drag over the interface selects nothing: names,
+   * buttons, lists, headers. What can be selected is content, here by what it
+   * is and elsewhere by the class `select-text`. WebKit needs the prefix, and
+   * there a field that inherited `none` could not be written in.
+   */
+  body {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  :is(
+    input,
+    textarea,
+    [contenteditable]:not([contenteditable="false"]),
+    [data-slot="bubble"],
+    [role="alert"],
+    pre,
+    code,
+    samp,
+    table,
+    dd,
+    .font-mono,
+    bdi[dir="ltr"]
+  ) {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  /* Not in a control, nor while a finger rests on something that has a menu. */
+  :is(button, label, summary, [role="menu"], [data-held]),
+  :is(button, label, summary, [role="menu"], [data-held])
+    :not(input, textarea) {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  /*
+   * Nor does it drag a picture or a link of the interface away as a ghost.
+   * Those in a message can be dragged out. Firefox has no such property.
+   */
+  :is(a, img, svg) {
+    -webkit-user-drag: none;
+  }
+
+  [data-slot="bubble"] :is(a, img),
+  img[data-picture] {
+    -webkit-user-drag: auto;
   }
 
   [data-theme] {

@@ -1,7 +1,7 @@
 import { useContext } from "react";
 
 import { useT } from "../../i18n";
-import { Button, cn } from "../../ui";
+import { Button, cn, ConfirmButton } from "../../ui";
 import { OpenLogContext, useJobLogs, type Stopping } from "./useJobs";
 
 /** Opens the log of a command; nothing where the engine has none to show. */
@@ -34,8 +34,8 @@ export function LogButton({
 }
 
 /**
- * Asks a running command to stop. It keeps the focus while it waits, and about
- * its width, though that says more.
+ * Asks a running command to stop, on the second press. It keeps the focus
+ * while it waits, and about its width, though that says more.
  */
 export function StopButton({
   name,
@@ -51,12 +51,13 @@ export function StopButton({
 }) {
   const t = useT();
   return (
-    <Button
+    <ConfirmButton
       variant="secondary"
       size={size}
+      subject={stopping}
       aria-disabled={stopping || undefined}
       aria-label={t(stopping ? "jobs.stoppingOf" : "jobs.stopOf", { name })}
-      onClick={stop}
+      onConfirm={stop}
       className={cn(
         "aria-disabled:pointer-events-none aria-disabled:opacity-50",
         size === "sm" && "rounded-full",
@@ -65,7 +66,7 @@ export function StopButton({
       )}
     >
       {t(stopping ? "jobs.stopping" : "jobs.stop")}
-    </Button>
+    </ConfirmButton>
   );
 }
 

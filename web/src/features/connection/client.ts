@@ -1019,6 +1019,13 @@ export class EngineClient {
         changed = await this.#change(key, step);
       }
     }
+    const last = steps.at(-1);
+    if (last?.op === "rename" || last?.op === "folder") {
+      // The form that asked for it closes now, however long the read takes.
+      this.#showTitle(changed, last);
+      void this.#reloadTree();
+      return changed;
+    }
     // Only a tree read after the change holds it. A failed read is repeated
     // by the poll or after a reconnect; the change stays applied and shows
     // then, so the ID is still the answer.
@@ -1026,7 +1033,6 @@ export class EngineClient {
     if (key !== this.#key) {
       throw new api.RequestError(0, "stale");
     }
-    const last = steps.at(-1);
     if (last?.op === "chat") {
       // Another device can delete a recipient between creation and the
       // first send. Never reopen a vanished chat or send its draft.
@@ -1177,6 +1183,44 @@ export class EngineClient {
         ? {}
         : { order: [{ kind: "chat" as const, id }, ...tree.order] }),
     };
+    this.#emit();
+  }
+
+  /**
+   * Shows the name the engine just gave item `id`, or the new folder with that
+   * ID, until the tree is read again.
+   */
+  #showTitle(
+    id: number,
+    asked: Extract<TreeChange, { op: "rename" | "folder" }>,
+  ): void {
+    const tree = this.#tree;
+    if (tree === null) return;
+    const { title } = asked;
+    if (asked.op === "folder") {
+      if (tree.folders.some((folder) => folder.id === id)) return;
+      this.#tree = {
+        ...tree,
+        folders: [...tree.folders, { id, title, archived: false }],
+        ...(tree.order === undefined
+          ? {}
+          : { order: [{ kind: "folder" as const, id }, ...tree.order] }),
+      };
+    } else if (asked.kind === "folder") {
+      this.#tree = {
+        ...tree,
+        folders: tree.folders.map((folder) =>
+          folder.id === asked.id ? { ...folder, title } : folder,
+        ),
+      };
+    } else {
+      this.#tree = {
+        ...tree,
+        chats: tree.chats.map((chat) =>
+          chat.id === asked.id ? { ...chat, title } : chat,
+        ),
+      };
+    }
     this.#emit();
   }
 

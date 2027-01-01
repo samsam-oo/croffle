@@ -203,66 +203,21 @@ export async function listVersions(
   return pageOf(fields, offset, limit, revision);
 }
 
-type CreateFields = {
-  readonly title: string;
-  readonly summary: string;
-  readonly content: string;
-  readonly enabled: boolean;
-} & (
-  | {
-      readonly visibility: "owner";
-      readonly bot_id: number;
-      readonly bot_ids?: never;
-      readonly shared?: never;
-    }
-  | {
-      readonly visibility: "selected";
-      readonly bot_id: number;
-      readonly bot_ids: readonly number[];
-      readonly shared?: never;
-    }
-  | {
-      readonly visibility: "all";
-      readonly bot_id?: number;
-      readonly bot_ids?: never;
-      readonly shared?: never;
-    }
-  | {
-      readonly shared: boolean;
-      readonly bot_id?: number;
-      readonly visibility?: never;
-      readonly bot_ids?: never;
-    }
-);
-
-function selectedIds(botIds: readonly number[] | undefined): readonly number[] {
-  if (
-    botIds === undefined ||
-    botIds.length > MAX_SELECTED_BOTS ||
-    new Set(botIds).size !== botIds.length ||
-    botIds.some((botId) => !Number.isSafeInteger(botId) || botId <= 0)
-  )
-    throw invalid();
-  return botIds;
-}
-
-function sameIds(left: readonly number[], right: readonly number[]): boolean {
-  return left.length === right.length && left.every((id) => right.includes(id));
-}
-
+/** Makes a skill of one bot, which alone uses it. */
 export async function createSkill(
   key: string,
-  fields: CreateFields,
+  fields: {
+    readonly title: string;
+    readonly summary: string;
+    readonly content: string;
+    readonly enabled: boolean;
+    readonly bot_id: number;
+  },
 ): Promise<Skill> {
-  if (fields.visibility === "selected") selectedIds(fields.bot_ids);
-  const made = skill(await post(key, { op: "create", ...fields }));
-  const visibility = fields.visibility ?? (fields.shared ? "all" : "owner");
-  if (
-    made.visibility !== visibility ||
-    (fields.bot_id !== undefined && made.bot_id !== fields.bot_id) ||
-    (fields.visibility === "selected" &&
-      !sameIds(made.bot_ids ?? [], fields.bot_ids))
-  )
+  const made = skill(
+    await post(key, { op: "create", visibility: "owner", ...fields }),
+  );
+  if (made.visibility !== "owner" || made.bot_id !== fields.bot_id)
     throw invalid();
   return made;
 }
@@ -300,42 +255,9 @@ export function updateSkill(
 export function actOnSkill(
   key: string,
   from: Skill,
-  op: "enable" | "disable" | "promote",
+  op: "enable" | "disable",
 ): Promise<Skill> {
   return change(key, from, { op });
-}
-
-/** Changes reach without editing the text or changing its activation. */
-export async function setSkillVisibility(
-  key: string,
-  from: Skill,
-  visibility: SkillVisibility,
-  botIds?: readonly number[],
-): Promise<Skill> {
-  const chosen = visibility === "selected" ? selectedIds(botIds) : null;
-  if (visibility !== "selected" && botIds !== undefined) throw invalid();
-  const changed = await change(key, from, {
-    op: "visibility",
-    visibility,
-    ...(chosen === null ? {} : { bot_ids: chosen }),
-  });
-  if (
-    changed.visibility !== visibility ||
-    changed.bot_id !== from.bot_id ||
-    changed.enabled !== from.enabled ||
-    (chosen !== null && !sameIds(changed.bot_ids ?? [], chosen))
-  )
-    throw invalid();
-  return changed;
-}
-
-/** Leaves the skill to the bot `botId` alone. */
-export function demoteSkill(
-  key: string,
-  from: Skill,
-  botId: number,
-): Promise<Skill> {
-  return change(key, from, { op: "demote", bot_id: botId });
 }
 
 export async function deleteSkill(key: string, from: Skill): Promise<void> {
@@ -348,14 +270,9 @@ export async function deleteSkill(key: string, from: Skill): Promise<void> {
 }
 
 /** What `batchSkills` does with each skill, as the change of one does. */
-export type SkillBatch =
-  | { readonly action: "enable" | "disable" | "delete" }
-  | { readonly action: "visibility"; readonly visibility: "owner" | "all" }
-  | {
-      readonly action: "visibility";
-      readonly visibility: "selected";
-      readonly bot_ids: readonly number[];
-    };
+export interface SkillBatch {
+  readonly action: "enable" | "disable" | "delete";
+}
 
 const REFUSALS = ["invalid", "conflict", "limited"] as const;
 export type SkillRefusal = (typeof REFUSALS)[number];
@@ -379,12 +296,6 @@ function isDone(changed: Skill, batch: SkillBatch): boolean {
       return !changed.enabled;
     case "delete":
       return false;
-    case "visibility":
-      return (
-        changed.visibility === batch.visibility &&
-        (batch.visibility !== "selected" ||
-          sameIds(changed.bot_ids ?? [], batch.bot_ids))
-      );
   }
 }
 
@@ -401,8 +312,6 @@ export async function batchSkills(
     asked.size !== from.length
   )
     throw invalid();
-  if (batch.action === "visibility" && batch.visibility === "selected")
-    selectedIds(batch.bot_ids);
   const fields = await post(key, {
     op: "batch",
     ...batch,

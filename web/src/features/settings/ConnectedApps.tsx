@@ -246,6 +246,7 @@ function LongText({
       <p
         className="
           max-w-full text-sm wrap-break-word whitespace-pre-wrap text-foreground
+          select-text
         "
       >
         {long && !all ? `${text.slice(0, LONG_TEXT).trimEnd()}…` : text}

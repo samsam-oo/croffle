@@ -16,6 +16,7 @@ export {
 } from "./checkbox";
 export { Choice, PictureChoice, type ChoiceProps } from "./choice";
 export { cn } from "./cn";
+export { ConfirmButton, useSecondPress } from "./confirm-button";
 export { addMenuActions, ContextMenu } from "./context-menu";
 export { DetailDialog, detailContentProps } from "./detail-dialog";
 export {
@@ -41,6 +42,12 @@ export {
 } from "./dialog";
 export { Hold } from "./hold";
 export { Input, LiveSearchInput, type InputProps } from "./input";
+export {
+  focusQuietly,
+  highlightOnce,
+  KEY_FOCUS,
+  whileMarked,
+} from "./landing";
 export { codeSource, tableSource } from "./menu-targets";
 export {
   MOVING,

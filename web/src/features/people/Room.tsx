@@ -2,7 +2,7 @@ import { ChevronDown, LockKeyhole, LogOut } from "lucide-react";
 import { useId, useRef, type ReactNode } from "react";
 
 import { t, tx } from "../../i18n";
-import { Button, cn, useParked } from "../../ui";
+import { Button, cn, ConfirmButton, useParked } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { useBotMenu } from "../bots/useBotMenu";
 import {
@@ -214,7 +214,8 @@ function Lobby(props: Controls & MemberProfiles) {
 function CloseRoom({ local, busy, submit }: Controls) {
   const { room } = local;
   return (
-    <Button
+    <ConfirmButton
+      subject={room.id}
       className="
         w-full rounded-2xl bg-background px-4 py-4 text-lg leading-tight
         whitespace-normal text-destructive
@@ -223,7 +224,7 @@ function CloseRoom({ local, busy, submit }: Controls) {
       "
       variant="ghost"
       disabled={busy}
-      onClick={() => {
+      onConfirm={() => {
         submit({ op: "close", room: room.id });
       }}
     >
@@ -237,7 +238,7 @@ function CloseRoom({ local, busy, submit }: Controls) {
               ? "people.room.closeAll"
               : "people.room.leave",
       )}
-    </Button>
+    </ConfirmButton>
   );
 }
 

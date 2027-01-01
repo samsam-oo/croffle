@@ -44,6 +44,7 @@ import { EventSchema } from "./generated/croffle/v1/envelope_pb";
 import { notifyLive } from "./liveNotifications";
 import { useFixtureEngine } from "./preview/fixtures";
 import { changeShortcuts, resetShortcuts } from "./ui";
+import { pressTwice } from "./test/press";
 import { pickOption } from "./test/select";
 import { stubSlides } from "./test/slides";
 import { mediaTarget, stubScreenshots } from "./test/socket";
@@ -2629,6 +2630,22 @@ describe("Friends", () => {
     expect(window.location.pathname).toBe("/chats/people");
   });
 
+  it("says in the open question why a bot is still shared", async () => {
+    const { user, stopSharing } = await openAccess([research]);
+    await user.click(stopSharing("Inbox"));
+    const dialog = within(screen.getByRole("dialog"));
+    vi.stubGlobal("fetch", (path: string, init: RequestInit) =>
+      path === "/api/social" && typeof init.body === "string"
+        ? Promise.resolve(new Response(null, { status: 503 }))
+        : directory(path),
+    );
+    await user.click(dialog.getByRole("button", { name: "Stop sharing" }));
+    expect(await dialog.findByRole("alert")).toBeVisible();
+    await user.click(dialog.getByRole("button", { name: "Cancel" }));
+    await user.click(stopSharing("Inbox"));
+    expect(within(screen.getByRole("dialog")).queryByRole("alert")).toBeNull();
+  });
+
   it("keeps Message and Ask available without offering to share an empty roster", async () => {
     fake.set(makeEngine({ bots: [], tree: { chats: [], folders: [] } }));
     const { pane } = await openAccess([], []);
@@ -2961,7 +2978,7 @@ describe("Friends", () => {
     await user.click(screen.getByRole("menuitem", { name: "Chat details" }));
     const panel = within(screen.getByRole("region", { name: "Chat details" }));
     const close = { op: "close", room: shared };
-    await user.click(panel.getByRole("button", { name: "Leave chat" }));
+    await pressTwice(user, panel.getByRole("button", { name: "Leave chat" }));
     expect(await panel.findByRole("alert")).toBeVisible();
     expect(sent).toEqual([close]);
     expect(window.location.pathname).toBe(`/chats/shared/${shared}`);
@@ -2969,7 +2986,7 @@ describe("Friends", () => {
     fireEvent(document, new Event("visibilitychange"));
     await panel.findByText(/Left the chat:/u);
     expect(panel.queryByText("Scout")).toBeNull();
-    await user.click(panel.getByRole("button", { name: "Leave chat" }));
+    await pressTwice(user, panel.getByRole("button", { name: "Leave chat" }));
     await waitFor(() => {
       expect(window.location.pathname).toBe("/chats");
     });
