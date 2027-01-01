@@ -209,10 +209,10 @@ pub const MAX_LINE: usize = 2 * 1024 * 1024;
 /// Code twice in one `user` line (its message and `tool_use_result`), Codex
 /// once in `item/completed`, and either echoes the user's message with all
 /// its pictures once in a line.
-pub const MAX_IMAGE_LINE: usize = 13 * 1024 * 1024;
+pub const MAX_IMAGE_LINE: usize = 24 * 1024 * 1024;
 const _: () = assert!(
-    MAX_IMAGE_LINE >= 2 * crate::node_wire::MAX_IMAGE.div_ceil(3) * 4 + 256 * 1024,
-    "two base64 copies of the largest image and their text must fit an echo line"
+    MAX_IMAGE_LINE >= 2 * (MAX_TOTAL.div_ceil(3) * 4 + 4 * MAX_IMAGES) + 1024 * 1024,
+    "two base64 copies of a tool's images and their text must fit an echo line"
 );
 const _: () = assert!(
     MAX_IMAGE_LINE >= MAX_TOTAL.div_ceil(3) * 4 + 4 * MAX_IMAGES + 1024 * 1024,
@@ -1861,11 +1861,14 @@ impl<'a> Turn<'a> {
             let _waiting = self.waiting();
             return Ok(lookup.read(action).await?.into());
         }
-        let outcome = self.request(action).await;
-        if matches!(&outcome, Ok(output) if output.image.is_some()) {
+        let output = self.request(action).await?;
+        if !tool_images_fit(&output.images) {
+            return Err(Fault::Unavailable.into());
+        }
+        if !output.images.is_empty() {
             self.imaged.store(true, Ordering::Relaxed);
         }
-        outcome
+        Ok(output)
     }
 
     /// The failure of a tool call without one well-formed action. It counts
@@ -2152,6 +2155,29 @@ pub async fn skills(pool: &PgPool, bot: i64) -> Result<String, Fault> {
         .map(crate::guides::Guide::entry)
         .collect();
     crate::documents::skills::index(pool, bot, guides).await
+}
+
+/// Tool images are already validated at their source. Bound their decoded
+/// size before either adapter serializes them, without decoding or copying.
+fn tool_images_fit(images: &[crate::nodes::Image]) -> bool {
+    if images.len() > MAX_IMAGES {
+        return false;
+    }
+    let mut total = 0;
+    for image in images {
+        let data = &image.data;
+        if data.len() % 4 != 0 || data.len() > MAX_BYTES.div_ceil(3) * 4 {
+            return false;
+        }
+        let bytes = data.len() / 4 * 3
+            - usize::from(data.ends_with('='))
+            - usize::from(data.ends_with("=="));
+        if bytes > MAX_BYTES {
+            return false;
+        }
+        total += bytes;
+    }
+    total <= MAX_TOTAL
 }
 
 #[cfg(test)]
@@ -2614,10 +2640,10 @@ mod tests {
             };
             let _ = reply.send(Ok(ToolOutput {
                 text: "desktop".to_owned(),
-                image: Some(crate::nodes::Image {
+                images: vec![crate::nodes::Image {
                     mime: "image/png",
                     data: "iVBORw0KGgo=".to_owned(),
-                }),
+                }],
                 observation: true,
             }));
         };
@@ -2641,6 +2667,80 @@ mod tests {
             Err(Fault::Unavailable)
         );
         assert!(!turn.stalled());
+    }
+
+    #[tokio::test]
+    async fn bounds_answer_photo_results_and_reads_the_full_double_echo() {
+        use crate::nodes::Image;
+
+        let image = |size| Image {
+            mime: "image/png",
+            data: STANDARD.encode(vec![0; size]),
+        };
+        let (tx, mut rx) = mpsc::channel(1);
+        let turn = Turn::new("", "", None, &tx, IDLE);
+        let photos = vec![image(MAX_BYTES), image(MAX_BYTES)];
+        let doubled = 2 * photos.iter().map(|image| image.data.len()).sum::<usize>();
+        let answer = async {
+            let Some(Piece::Tool { reply, .. }) = rx.recv().await else {
+                panic!("expected a tool request");
+            };
+            reply
+                .send(Ok(ToolOutput {
+                    text: "answer".to_owned(),
+                    images: photos,
+                    observation: false,
+                }))
+                .expect("tool receiver");
+        };
+        let (output, ()) = tokio::join!(turn.tool("/ask {}"), answer);
+        let mut photos = output.expect("8 MiB answer accepted").images;
+        assert_eq!(
+            photos.iter().map(|image| image.data.len()).sum::<usize>() * 2,
+            doubled
+        );
+
+        // Claude echoes the complete result twice on the same line.
+        let echo = echo_line(doubled + 1024);
+        assert_eq!(
+            turn.line(&mut echo.as_slice()).await.expect("double echo")["type"],
+            "user"
+        );
+        let edge = echo_line(MAX_IMAGE_LINE);
+        assert_eq!(
+            turn.line(&mut edge.as_slice()).await.expect("bounded echo")["type"],
+            "user"
+        );
+
+        // One byte over the combined bound must refuse the whole result.
+        photos.push(image(1));
+        let answer = async {
+            let Some(Piece::Tool { reply, .. }) = rx.recv().await else {
+                panic!("expected a tool request");
+            };
+            reply
+                .send(Ok(ToolOutput {
+                    text: "answer".to_owned(),
+                    images: photos,
+                    observation: false,
+                }))
+                .expect("tool receiver");
+        };
+        let (output, ()) = tokio::join!(turn.tool("/ask {}"), answer);
+        assert!(matches!(
+            output,
+            Err(CallFault {
+                fault: Fault::Unavailable,
+                ..
+            })
+        ));
+        assert!(!tool_images_fit(&[image(MAX_BYTES + 1)]));
+        assert!(!tool_images_fit(
+            &(0..=MAX_IMAGES).map(|_| image(1)).collect::<Vec<_>>()
+        ));
+        assert!(tool_images_fit(
+            &(0..MAX_IMAGES).map(|_| image(1)).collect::<Vec<_>>()
+        ));
     }
 
     /// Only a turn without the memory skill has the guides named by the tool

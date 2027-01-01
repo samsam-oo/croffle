@@ -93,9 +93,9 @@
 //! payloads, and raw frames are never logged or returned; failures become a
 //! coarse [`Fault`].
 //!
-//! A call's answer is one `inputText` item and, for a screen or browser
-//! action that captured one, an `inputImage` item with the image as a
-//! `data:` URL, built in the image's own buffer. Codex echoes the answer in its
+//! A call's answer is one `inputText` item followed by its ordered
+//! `inputImage` items, including private answer photos, each a `data:` URL
+//! built in the image's own buffer. Codex echoes the answer in its
 //! `item/completed` notification, as it does the user's message; with an
 //! image that line is longer than [`MAX_LINE`](super::MAX_LINE) and is
 //! skipped unread ([`Turn::line`](super::Turn::line)).
@@ -1100,7 +1100,7 @@ async fn answer(message: &Value, thread: Option<&str>, turn: &Turn<'_>) -> Optio
 
 /// Runs one `croffle` call through the turn. A refused or failed action is
 /// reported to the model as a failed call, as [`told`] words it. An
-/// answer's image follows its text as an `inputImage` item.
+/// answer's images follow its text as ordered `inputImage` items.
 async fn call(params: &Value, thread: Option<&str>, turn: &Turn<'_>) -> Value {
     let action = match (params["tool"].as_str(), params["arguments"].as_object()) {
         (Some(TOOL), Some(arguments))
@@ -1125,11 +1125,12 @@ async fn call(params: &Value, thread: Option<&str>, turn: &Turn<'_>) -> Value {
             });
         }
     };
-    let mut items = vec![object([
+    let mut items = Vec::with_capacity(1 + output.images.len());
+    items.push(object([
         ("type", "inputText".into()),
         ("text", output.text.into()),
-    ])];
-    if let Some(image) = output.image {
+    ]));
+    for image in output.images {
         items.push(object([
             ("type", "inputImage".into()),
             ("imageUrl", data_url(image).into()),
@@ -1276,6 +1277,49 @@ mod tests {
     use tokio::sync::mpsc;
 
     const THREAD: &str = "01a28f30-ce1f-78d3-acd1-04c36eeec3c9";
+
+    #[tokio::test]
+    async fn delivers_private_answer_photos_in_order() {
+        use crate::nodes::ToolOutput;
+
+        let (tx, mut rx) = mpsc::channel(1);
+        let turn = test_turn(&tx);
+        let params = json!({
+            "tool": TOOL,
+            "threadId": THREAD,
+            "arguments": {"action": "/ask {}"},
+        });
+        let answer = async {
+            let Some(Piece::Tool { reply, .. }) = rx.recv().await else {
+                panic!("expected a tool request");
+            };
+            reply
+                .send(Ok(ToolOutput {
+                    text: "answer".to_owned(),
+                    images: vec![
+                        Image {
+                            mime: "image/png",
+                            data: "iVBORw0KGgo=".to_owned(),
+                        },
+                        Image {
+                            mime: "image/jpeg",
+                            data: "/9j/2Q==".to_owned(),
+                        },
+                    ],
+                    observation: false,
+                }))
+                .expect("tool receiver");
+        };
+        let (output, ()) = tokio::join!(call(&params, Some(THREAD), &turn), answer);
+        assert_eq!(
+            output,
+            json!({"success": true, "contentItems": [
+                {"type": "inputText", "text": "answer"},
+                {"type": "inputImage", "imageUrl": "data:image/png;base64,iVBORw0KGgo="},
+                {"type": "inputImage", "imageUrl": "data:image/jpeg;base64,/9j/2Q=="},
+            ]})
+        );
+    }
 
     #[test]
     fn compaction_notifications_count_operations_not_overlapping_formats() {
@@ -1458,10 +1502,10 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"{THREAD}","tur
                         seen.push(action);
                         let _sent = reply.send(Ok(ToolOutput {
                             text: "desktop".to_owned(),
-                            image: Some(Image {
+                            images: vec![Image {
                                 mime: "image/png",
                                 data: "iVBORw0KGgo=".to_owned(),
-                            }),
+                            }],
                             observation: true,
                         }));
                     }

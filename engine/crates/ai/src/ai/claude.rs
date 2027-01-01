@@ -70,9 +70,9 @@
 //! documented effects concern permission modes and transports no turn uses
 //! (see ADR 0302).
 //!
-//! A call's answer is one MCP `text` block and, for a screen or browser
-//! action that captured one, an `image` block (base64 `data` and
-//! `mimeType`) after it, moved into the reply rather than copied. The CLI
+//! A call's answer is one MCP `text` block followed by its ordered `image`
+//! blocks (base64 `data` and `mimeType`), moved into the reply rather than
+//! copied. These include private answer photos, not only captures. The CLI
 //! echoes tool results in its `user` messages; with an image that line is longer than
 //! [`MAX_LINE`](super::MAX_LINE) and is skipped unread
 //! ([`Turn::line`](super::Turn::line)).
@@ -566,7 +566,7 @@ async fn mcp(message: &Value, turn: &Turn<'_>) -> Value {
 
 /// Runs one `croffle` tool call through the turn. A refused or failed action
 /// is reported to the model as a tool error, as [`told`] words it. An
-/// answer's image follows its text as an MCP `image` block.
+/// answer's images follow its text as ordered MCP `image` blocks.
 async fn call(params: &Value, turn: &Turn<'_>) -> Value {
     let action = match (params["name"].as_str(), params["arguments"].as_object()) {
         (Some(SERVER), Some(arguments)) if arguments.len() == 1 => arguments["action"].as_str(),
@@ -582,11 +582,12 @@ async fn call(params: &Value, turn: &Turn<'_>) -> Value {
             return json!({"content": [{"type": "text", "text": told(failure)}], "isError": true});
         }
     };
-    let mut content = vec![object([
+    let mut content = Vec::with_capacity(1 + output.images.len());
+    content.push(object([
         ("type", "text".into()),
         ("text", output.text.into()),
-    ])];
-    if let Some(image) = output.image {
+    ]));
+    for image in output.images {
         content.push(object([
             ("type", "image".into()),
             ("data", image.data.into()),
@@ -702,6 +703,45 @@ mod tests {
     use tokio::sync::mpsc;
 
     const SESSION: &str = "0b6f2c1e-3d4a-4f5b-8c6d-7e8f9a0b1c2d";
+
+    #[tokio::test]
+    async fn delivers_private_answer_photos_in_order() {
+        use crate::nodes::{Image, ToolOutput};
+
+        let (tx, mut rx) = mpsc::channel(1);
+        let turn = Turn::new("hi", "", None, &tx, crate::ai::IDLE);
+        let params = json!({"name": SERVER, "arguments": {"action": "/ask {}"}});
+        let answer = async {
+            let Some(Piece::Tool { reply, .. }) = rx.recv().await else {
+                panic!("expected a tool request");
+            };
+            reply
+                .send(Ok(ToolOutput {
+                    text: "answer".to_owned(),
+                    images: vec![
+                        Image {
+                            mime: "image/png",
+                            data: "iVBORw0KGgo=".to_owned(),
+                        },
+                        Image {
+                            mime: "image/jpeg",
+                            data: "/9j/2Q==".to_owned(),
+                        },
+                    ],
+                    observation: false,
+                }))
+                .expect("tool receiver");
+        };
+        let (output, ()) = tokio::join!(call(&params, &turn), answer);
+        assert_eq!(
+            output,
+            json!({"content": [
+                {"type": "text", "text": "answer"},
+                {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="},
+                {"type": "image", "mimeType": "image/jpeg", "data": "/9j/2Q=="},
+            ]})
+        );
+    }
 
     #[test]
     fn accepts_only_canonical_session_ids() {
@@ -1099,10 +1139,10 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"session_i
                         seen.push(action);
                         let _sent = reply.send(Ok(ToolOutput {
                             text: "desktop".to_owned(),
-                            image: Some(Image {
+                            images: vec![Image {
                                 mime: "image/jpeg",
                                 data: "/9j/2Q==".to_owned(),
-                            }),
+                            }],
                             observation: true,
                         }));
                     }

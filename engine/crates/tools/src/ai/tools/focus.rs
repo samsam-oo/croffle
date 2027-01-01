@@ -933,7 +933,10 @@ impl State {
     /// that is, byte for byte, the last one already and shows the same
     /// `source` is taken out instead, and the last one keeps its cursor.
     fn keep(&mut self, output: &mut ToolOutput, cursor: i64, source: impl FnOnce() -> Source) {
-        let Some(image) = &output.image else {
+        if !output.observation {
+            return;
+        }
+        let Some(image) = output.images.first() else {
             return;
         };
         let source = source();
@@ -942,7 +945,7 @@ impl State {
             && last.source == source
             && last.data == image.data
         {
-            output.image = None;
+            output.images.clear();
             format!("{UNCHANGED} {}", sending(last.cursor, mime))
         } else {
             self.image = Some(Image {
@@ -1117,10 +1120,13 @@ mod tests {
     fn output(text: &str, data: Option<&str>) -> ToolOutput {
         ToolOutput {
             text: text.to_owned(),
-            image: data.map(|data| nodes::Image {
-                mime: "image/png",
-                data: data.to_owned(),
-            }),
+            images: data
+                .map(|data| nodes::Image {
+                    mime: "image/png",
+                    data: data.to_owned(),
+                })
+                .into_iter()
+                .collect(),
             observation: true,
         }
     }
@@ -1246,9 +1252,9 @@ mod tests {
     #[test]
     fn only_the_same_image_of_the_same_thing_in_a_row_is_left_out() {
         let mut turn = Turn::new();
-        assert!(turn.ran(1, LOOK, "one", Some("a")).image.is_some());
+        assert!(!turn.ran(1, LOOK, "one", Some("a")).images.is_empty());
         let again = turn.ran(1, LOOK, "two", Some("a"));
-        assert!(again.image.is_none() && again.observation);
+        assert!(again.images.is_empty() && again.observation);
         assert!(
             again
                 .text
@@ -1257,21 +1263,21 @@ mod tests {
         assert!(!turn.refuses(1, CLICK), "the turn has these pixels");
 
         // Other pixels, another window, another node, another crop.
-        assert!(turn.ran(1, LOOK, "", Some("b")).image.is_some());
-        assert!(turn.ran(1, OTHER, "", Some("b")).image.is_some());
-        assert!(turn.ran(2, OTHER, "", Some("b")).image.is_some());
+        assert!(!turn.ran(1, LOOK, "", Some("b")).images.is_empty());
+        assert!(!turn.ran(1, OTHER, "", Some("b")).images.is_empty());
+        assert!(!turn.ran(2, OTHER, "", Some("b")).images.is_empty());
         let zoom = |x2: u32| {
             format!(r#"{{"type":"zoom","pid":4,"window_id":8,"x1":0,"y1":0,"x2":{x2},"y2":9}}"#)
         };
-        assert!(turn.ran(2, &zoom(9), "", Some("b")).image.is_some());
-        assert!(turn.ran(2, &zoom(8), "", Some("b")).image.is_some());
+        assert!(!turn.ran(2, &zoom(9), "", Some("b")).images.is_empty());
+        assert!(!turn.ran(2, &zoom(8), "", Some("b")).images.is_empty());
         // Seen before, but another image came since.
-        assert!(turn.ran(1, LOOK, "", Some("b")).image.is_some());
+        assert!(!turn.ran(1, LOOK, "", Some("b")).images.is_empty());
 
         // Answers without an image do not come between.
         turn.ran(1, TYPE, "ok", None);
         turn.ran(1, TREE, "tree", None);
-        assert!(turn.ran(1, LOOK, "", Some("b")).image.is_none());
+        assert!(turn.ran(1, LOOK, "", Some("b")).images.is_empty());
     }
 
     #[test]
@@ -1282,7 +1288,7 @@ mod tests {
             turn.cursor += 1;
             turn.state
                 .settle_browser(target, "screenshot", turn.cursor, &mut outcome);
-            outcome.expect("output").image.is_some()
+            !outcome.expect("output").images.is_empty()
         };
         assert!(shot(&mut turn, Target::Default));
         assert!(!shot(&mut turn, Target::Default));
@@ -1305,11 +1311,10 @@ mod tests {
     ) -> ToolOutput {
         let action = classify(action).expect("action");
         let mut outcome = Ok(output("{}", Some(&STANDARD.encode(bytes))));
-        if let Ok(ToolOutput {
-            image: Some(image), ..
-        }) = &mut outcome
-        {
-            image.mime = mime;
+        if let Ok(output) = &mut outcome {
+            for image in &mut output.images {
+                image.mime = mime;
+            }
         }
         focus.settle(1, &action, cursor, &mut outcome);
         outcome.expect("output")
@@ -1378,11 +1383,27 @@ mod tests {
     }
 
     #[test]
+    fn private_answer_photos_never_replace_or_reuse_a_capture() {
+        let focus = Focus::default();
+        captured(&focus, SHOT, 40, "image/png", b"capture");
+        let mut photos = output("answer", Some(&STANDARD.encode(b"capture")));
+        photos.observation = false;
+        let original = photos.clone();
+        // Even identical bytes must not be dropped as an unchanged screenshot.
+        focus
+            .state()
+            .keep(&mut photos, 50, || panic!("not a capture source"));
+        assert_eq!(photos, original);
+        assert_eq!(focus.screenshot(50), Err(Fault::Conflict));
+        assert_eq!(focus.screenshot(40).as_deref(), Ok(&b"capture"[..]));
+    }
+
+    #[test]
     fn an_image_left_out_as_identical_keeps_the_first_cursor() {
         let focus = Focus::default();
         captured(&focus, SHOT, 40, "image/png", b"same");
         let again = captured(&focus, SHOT, 50, "image/png", b"same");
-        assert!(again.image.is_none() && again.text.contains(UNCHANGED));
+        assert!(again.images.is_empty() && again.text.contains(UNCHANGED));
         assert_eq!(offered(&again)["screenshot"], 40);
         assert_eq!(shows(&again), json!({ "images": [{ "screenshot": 40 }] }));
         assert_eq!(focus.screenshot(40).as_deref(), Ok(&b"same"[..]));
@@ -1390,7 +1411,7 @@ mod tests {
 
         // The same picture of something else is a new one.
         let window = captured(&focus, LOOK, 60, "image/png", b"same");
-        assert!(window.image.is_some());
+        assert!(!window.images.is_empty());
         assert_eq!(offered(&window)["screenshot"], 60);
         assert_eq!(focus.screenshot(40), Err(Fault::Conflict));
     }

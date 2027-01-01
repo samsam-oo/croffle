@@ -138,7 +138,7 @@ fn bind(form: &Form, targets: Value, direct: Value) -> FormBinding {
             "Croffle-private-form/1 {header}\nurl: {}/login",
             form.origin
         ),
-        image: None,
+        images: Vec::new(),
         observation: true,
     });
     focus.settle_browser(

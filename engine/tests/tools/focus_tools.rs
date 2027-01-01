@@ -108,11 +108,11 @@ async fn an_unchanged_image_is_sent_once_to_each_turn() {
     let first = setup.answered(LOOK, "one", false, png()).await;
     let captured = setup.newest("ai_tool").await;
     offers(&first.text, "one", captured);
-    assert!(first.image.is_some());
+    assert!(!first.images.is_empty());
     // The new text, with the number of the picture the CLI has.
     let second = setup.answered(LOOK, "two", false, png()).await;
     offers(&second.text, "two", captured);
-    assert!(second.image.is_none() && second.observation);
+    assert!(second.images.is_empty() && second.observation);
 
     // The same node named, or not, is the same source.
     let named = format!(
@@ -120,13 +120,13 @@ async fn an_unchanged_image_is_sent_once_to_each_turn() {
         setup.node.id
     );
     let third = setup.answered(&named, "three", false, png()).await;
-    assert!(third.image.is_none());
+    assert!(third.images.is_empty());
 
     // The next turn's CLI has not seen it.
     setup.focus = Arc::default();
     let other = setup.answered(LOOK, "one", false, png()).await;
     offers(&other.text, "one", setup.newest("ai_tool").await);
-    assert!(other.image.is_some());
+    assert!(!other.images.is_empty());
     setup.harness.finish().await;
 }
 
@@ -141,18 +141,18 @@ async fn watching_devices_get_each_image_the_cli_gets_with_its_call() {
     let mut shots = Shots::open(&setup, setup.session, &setup.other.key).await;
 
     let output = setup.answered(SCREENSHOT, "{}", false, png()).await;
-    assert!(output.image.is_some());
+    assert!(!output.images.is_empty());
     let called = setup.newest("ai_tool").await;
     assert_eq!(shots.next().await, (called, 0, png()));
 
     let repeated = setup.answered(SCREENSHOT, "{}", false, png()).await;
-    assert!(repeated.image.is_none());
+    assert!(repeated.images.is_empty());
     setup.answered(LOOK, "gone", true, vec![]).await;
     setup.answered(TREE, "a tree", false, vec![]).await;
     setup.answered(TYPE, "typed", false, vec![]).await;
     for action in [LOOK, ZOOM] {
         let output = setup.answered(action, "seen", false, png()).await;
-        assert!(output.image.is_some(), "{action}");
+        assert!(!output.images.is_empty(), "{action}");
         let called = setup.newest("ai_tool").await;
         assert_eq!(shots.next().await, (called, 0, png()), "{action}");
     }
@@ -187,7 +187,7 @@ async fn an_approved_image_comes_with_its_approval_request() {
     let (id, ..) = setup.link.task().await;
     setup.link.answer_with(id, "seen", false, png()).await;
     let output = finished(task).await.expect("the window");
-    assert!(output.image.is_some());
+    assert!(!output.images.is_empty());
     let asked = setup.newest("approval_requested").await;
     assert_eq!(shots.next().await, (asked, 0, png()));
     setup.harness.finish().await;
