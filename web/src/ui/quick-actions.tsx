@@ -1,12 +1,15 @@
 import { ChevronRight, type LucideIcon } from "lucide-react";
 import {
+  createContext,
   Fragment,
+  use,
   useCallback,
   useEffect,
   useId,
   useLayoutEffect,
   useRef,
   useState,
+  type MouseEvent,
   type ReactNode,
   type TouchEvent,
 } from "react";
@@ -64,8 +67,27 @@ export interface QuickActionsOptions {
    * and puts the menu in line with this end of it.
    */
   readonly lift?: "start" | "end" | undefined;
+  /**
+   * A row of choices over the actions, such as reactions: buttons with the
+   * role `menuitem` or `menuitemcheckbox`. A lifted message has it on its
+   * other side, apart from the menu.
+   */
+  readonly strip?: Strip | undefined;
   /** Called once the menu that opened is closed, whichever way. */
   readonly onClose?: (() => void) | undefined;
+}
+
+export interface Strip {
+  readonly label: string;
+  /** Its buttons, which close the menu by `useMenuClose`. */
+  readonly content: ReactNode;
+}
+
+const CloseContext = createContext<() => void>(() => undefined);
+
+/** Closes the menu around a strip, and gives the focus back. */
+export function useMenuClose(): () => void {
+  return use(CloseContext);
 }
 
 interface Session extends Omit<QuickActionsOptions, "gap"> {
@@ -254,6 +276,15 @@ function noteShut(trigger: HTMLElement): void {
   );
 }
 
+/** How far a strip over a lifted message reaches past its end, in px. */
+const STRIP_REACH = 28;
+
+/** Everything in a menu that the focus goes to. */
+const ITEMS = '[role="menuitem"], [role="menuitemcheckbox"]';
+
+/** The items of a strip, which stand beside each other. */
+const STRIP = '[data-slot="menu-strip"]';
+
 const MODIFIERS = ["Shift", "Control", "Alt", "Meta"];
 
 function Popup({
@@ -267,14 +298,20 @@ function Popup({
 }) {
   const id = useId();
   const ref = useRef<HTMLDivElement>(null);
+  /** The strip, where it stands apart from the menu. */
+  const over = useRef<HTMLDivElement>(null);
   const lifted = useRef<Lift | null>(null);
   /** Until when the page moves by itself, by `performance.now()`. */
   const settling = useRef(0);
-  const { trigger, layer, heading } = session;
+  const { trigger, layer, heading, strip } = session;
   const touch = session.by === "touch";
+  const apart = strip !== undefined && session.lift !== undefined;
 
   const dismiss = useCallback(() => {
-    if (ref.current?.contains(document.activeElement) === true) {
+    if (
+      ref.current?.contains(document.activeElement) === true ||
+      over.current?.contains(document.activeElement) === true
+    ) {
       trigger.focus({ preventScroll: true });
     }
     onClose();
@@ -311,7 +348,17 @@ function Popup({
     const { anchor, lift } = session;
     const from = trigger.getBoundingClientRect();
     const raised =
-      lift === undefined ? null : liftOff(trigger, popup, lift, TOUCH_GAP);
+      lift === undefined
+        ? null
+        : liftOff(
+            trigger,
+            popup,
+            lift,
+            TOUCH_GAP,
+            over.current === null
+              ? null
+              : { element: over.current, reach: STRIP_REACH },
+          );
     lifted.current = raised;
     const fit = () => {
       if (raised !== null) {
@@ -375,7 +422,7 @@ function Popup({
     });
 
     if (session.by === "keyboard") {
-      enter(popup.querySelector<HTMLElement>('[role="menuitem"]') ?? popup);
+      enter(popup.querySelector<HTMLElement>(ITEMS) ?? popup);
     } else {
       // Taking the focus from a field would hide what is selected in it, and
       // put the on-screen keyboard away.
@@ -397,11 +444,12 @@ function Popup({
   }, [session, trigger, enter, dismiss]);
 
   useEffect(() => {
+    const holds = (target: EventTarget | null) =>
+      target instanceof Node &&
+      (ref.current?.contains(target) === true ||
+        over.current?.contains(target) === true);
     const outside = (event: Event) => {
-      if (
-        event.target instanceof Node &&
-        ref.current?.contains(event.target) === true
-      ) {
+      if (holds(event.target)) {
         return;
       }
       if (
@@ -439,11 +487,22 @@ function Popup({
         onClose();
         return;
       }
-      const inside = popup.contains(document.activeElement);
-      const items = Array.from(
-        popup.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      const active = document.activeElement;
+      const inside = holds(active);
+      const row = Array.from(
+        (over.current ?? popup).querySelectorAll<HTMLElement>(
+          `:is(${STRIP}) :is(${ITEMS})`,
+        ),
       );
-      const index = items.findIndex((item) => item === document.activeElement);
+      const beside = row.findIndex((item) => item === active);
+      // The strip is one stop on the way up and down.
+      const items = [
+        ...row.slice(Math.max(beside, 0), Math.max(beside, 0) + 1),
+        ...Array.from(popup.querySelectorAll<HTMLElement>(ITEMS)).filter(
+          (item) => !row.includes(item),
+        ),
+      ];
+      const index = items.findIndex((item) => item === active);
       const last = items.length - 1;
       const moves: Record<string, number> = {
         ArrowDown: index === last ? 0 : index + 1,
@@ -451,7 +510,15 @@ function Popup({
         Home: 0,
         End: last,
       };
-      const next = items[moves[event.key] ?? -1];
+      const across: Record<string, number> = {
+        ArrowRight: beside === row.length - 1 ? 0 : beside + 1,
+        ArrowLeft: beside <= 0 ? row.length - 1 : beside - 1,
+      };
+      const sideways =
+        across[event.key] !== undefined && (beside !== -1 || index === -1);
+      const next = sideways
+        ? row[across[event.key] ?? -1]
+        : items[moves[event.key] ?? -1];
       if (next !== undefined) {
         enter(next);
       } else if (
@@ -491,7 +558,32 @@ function Popup({
     }
   };
 
-  return createPortal(
+  const quiet = {
+    onMouseDown: (event: MouseEvent) => {
+      // Keep focus, and with it the selection, in a field.
+      event.preventDefault();
+    },
+    onContextMenu: (event: MouseEvent) => {
+      event.preventDefault();
+    },
+  };
+  const row =
+    strip === undefined ? null : (
+      <div
+        role={apart ? undefined : "group"}
+        aria-label={apart ? undefined : strip.label}
+        data-slot="menu-strip"
+        className="
+          flex items-center gap-1
+          pointer-coarse:gap-0.5
+        "
+      >
+        <CloseContext value={dismiss}>{strip.content}</CloseContext>
+      </div>
+    );
+  // Nothing but the strip: a pill instead of a list.
+  const alone = session.actions.length === 0 && heading === undefined;
+  const panel = (
     <div
       ref={ref}
       role="menu"
@@ -505,16 +597,13 @@ function Popup({
           overflow-y-auto overscroll-contain text-foreground shadow-md
           focus:outline-none
         `,
-        touch ? "touch-menu rounded-2xl" : "rounded-xl bg-surface-raised p-1",
+        touch
+          ? "touch-menu rounded-2xl"
+          : cn("bg-surface-raised p-1", alone ? "rounded-full" : "rounded-xl"),
       )}
-      onMouseDown={(event) => {
-        // Keep focus, and with it the selection, in a field.
-        event.preventDefault();
-      }}
-      onContextMenu={(event) => {
-        event.preventDefault();
-      }}
+      {...quiet}
     >
+      {apart ? null : row}
       {heading === undefined ? null : (
         <p
           id={`${id}-heading`}
@@ -608,7 +697,29 @@ function Popup({
           </Fragment>
         );
       })}
-    </div>,
+    </div>
+  );
+  return createPortal(
+    <>
+      {apart ? (
+        <div
+          ref={over}
+          role="menu"
+          aria-label={strip.label}
+          tabIndex={-1}
+          data-slot="quick-actions-strip"
+          className="
+            fixed z-modal w-max animate-pop-in rounded-full bg-surface-raised
+            p-1 text-foreground shadow-md
+            focus:outline-none
+          "
+          {...quiet}
+        >
+          {row}
+        </div>
+      ) : null}
+      {panel}
+    </>,
     layer,
   );
 }
@@ -774,7 +885,7 @@ export function useQuickActions(): {
     (
       event: MenuEvent,
       getActions: (beside: boolean) => readonly QuickAction[],
-      { heading, gap = 0, lift, onClose }: QuickActionsOptions = {},
+      { heading, gap = 0, lift, strip, onClose }: QuickActionsOptions = {},
     ) => {
       const trigger = event.currentTarget;
       const { nativeEvent } = event;
@@ -805,7 +916,8 @@ export function useQuickActions(): {
         const actions = joined(
           beside(own) ? own : [...under, getActions(beside(under))],
         );
-        if (actions.length === 0) {
+        const row = beside(own) ? undefined : strip;
+        if (actions.length === 0 && row === undefined) {
           return false;
         }
         const layer = dialogAt(trigger) ?? document.body;
@@ -818,6 +930,7 @@ export function useQuickActions(): {
           anchor,
           by,
           lift: by === "touch" ? lift : undefined,
+          strip: row,
         });
         // For a tap on a menu button or a long press, not a right click.
         if (by === "touch" || event.type === "click") {

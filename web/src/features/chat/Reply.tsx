@@ -134,6 +134,7 @@ export function Reply({
   arriving = false,
   linked = false,
   note,
+  reactions,
   onQuickActions,
   barOf,
   onSwipe,
@@ -169,6 +170,7 @@ export function Reply({
   readonly linked?: boolean;
   /** See MessageRow. */
   readonly note?: ReactNode;
+  readonly reactions?: ReactNode;
   /** Opens the Quick actions of the reply's text. */
   readonly onQuickActions: (event: MessageMenuEvent, text: string) => void;
   /** See MessageRow; neither for a reply without a word. */
@@ -195,6 +197,7 @@ export function Reply({
         ) : null
       }
       note={note}
+      reactions={wordless ? undefined : reactions}
       barOf={wordless ? undefined : barOf}
       onSwipe={wordless ? undefined : onSwipe}
     >

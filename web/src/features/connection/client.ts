@@ -1369,6 +1369,14 @@ export class EngineClient {
     );
   };
 
+  readonly react = (
+    sessionId: bigint,
+    cursor: bigint,
+    emoji: string,
+    on: boolean,
+  ): Promise<void> =>
+    this.#branch((key) => api.reactChat(key, sessionId, cursor, emoji, on));
+
   /** A paired, log-scoped request, which rejects as `history` does. */
   async #branch<T>(run: (key: string) => Promise<T>): Promise<T> {
     const key = this.#key;

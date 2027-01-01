@@ -61,8 +61,10 @@ export { menuTrigger, type MenuEvent } from "./menu-trigger";
 export { place, type Anchor, type Placement } from "./place";
 export {
   useLongPress,
+  useMenuClose,
   useQuickActions,
   type QuickAction,
+  type Strip,
 } from "./quick-actions";
 export {
   SettingsGroup,

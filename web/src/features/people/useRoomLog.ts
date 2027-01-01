@@ -28,6 +28,8 @@ export interface RoomStream {
   readonly onTyping: () => void;
   /** Has the engine ask again for images and files that have not come. */
   readonly onFetch: () => void;
+  /** Gives a post a reaction of the user's or takes it back. */
+  readonly onReact: (post: string, emoji: string, on: boolean) => Promise<void>;
   /** The address lets go of the message it names. */
   readonly onLatest: () => void;
 }

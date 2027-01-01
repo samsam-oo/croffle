@@ -1,4 +1,4 @@
-import { Check, Ellipsis, type LucideIcon } from "lucide-react";
+import { Check, Ellipsis, SmilePlus, type LucideIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 
 import { useLocale, useT } from "../../i18n";
@@ -27,6 +27,9 @@ export interface MessageAction {
 
 /** What the bar below a message holds. */
 export interface MessageBar {
+  /** Opens the reactions under the button pressed, which comes first. */
+  readonly onReact?:
+    ((event: MessageMenuEvent, onClose: () => void) => void) | undefined;
   /** Those with a button of their own, in order. */
   readonly actions: readonly MessageAction[];
   /**
@@ -146,9 +149,11 @@ export function MessageFoot({
 }) {
   const t = useT();
   const floats = state === null;
-  const { actions = [], onMore } = bar ?? {};
+  const { onReact, actions = [], onMore } = bar ?? {};
   const buttons =
-    actions.length === 0 && onMore === undefined ? null : (
+    actions.length === 0 &&
+    onMore === undefined &&
+    onReact === undefined ? null : (
       <span
         role="group"
         aria-label={t("chat.message.actions")}
@@ -168,6 +173,19 @@ export function MessageFoot({
             `,
         )}
       >
+        {onReact === undefined ? null : (
+          <BarButton
+            label={t("chat.react")}
+            icon={SmilePlus}
+            aria-haspopup="menu"
+            onClick={(event) => {
+              onMenu(true);
+              onReact(event, () => {
+                onMenu(false);
+              });
+            }}
+          />
+        )}
         {actions.map(({ id, label, hint, icon, final, run }) =>
           final === true ? (
             <FinalButton key={id} label={label} icon={icon} run={run} />

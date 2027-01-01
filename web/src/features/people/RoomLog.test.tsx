@@ -122,6 +122,7 @@ function open(
   let head = log;
   const run = vi.fn<RoomProps["run"]>().mockResolvedValue();
   const onTyping = vi.fn();
+  const onReact = vi.fn<RoomStream["onReact"]>().mockResolvedValue();
   const live = new LiveRooms();
   const drafts = new RoomDrafts();
   const histories = new ChatHistories();
@@ -165,6 +166,7 @@ function open(
       visits: 0,
       onTyping,
       onFetch: vi.fn(),
+      onReact,
       onLatest: vi.fn(),
     };
     return (
@@ -185,6 +187,7 @@ function open(
     user: userEvent.setup(),
     run,
     onTyping,
+    onReact,
     field: () => screen.getByRole<HTMLTextAreaElement>("textbox"),
     log: () => within(screen.getByRole("log")),
     show: (next: readonly ChatEvent[], change: Partial<RoomHead> = head) => {
@@ -437,7 +440,11 @@ describe("changing a post", () => {
     name: string,
   ) => {
     await user.pointer({ keys: "[MouseRight]", target: log().getByText(text) });
-    await user.click(await screen.findByRole("menuitem", { name }));
+    const menu = await screen.findByRole("menu");
+    await user.click(
+      within(menu).queryByRole("menuitemcheckbox", { name }) ??
+        within(menu).getByRole("menuitem", { name }),
+    );
   };
 
   it("edits in the message field, whose draft waits meanwhile", async () => {
@@ -514,11 +521,14 @@ describe("changing a post", () => {
         target: log().getByText(text),
       });
       const items = await screen.findAllByRole("menuitem");
+      const quick = screen.getAllByRole("menuitemcheckbox");
       await user.keyboard("{Escape}");
-      return items.map(({ textContent }) => textContent);
+      return [...quick, ...items].map(
+        (item) => item.getAttribute("aria-label") ?? item.textContent,
+      );
     };
     const theirs = await names("Kai's");
-    expect(theirs).toContain("React");
+    expect(theirs).toEqual(expect.arrayContaining(["Heart", "More emoji"]));
     expect(theirs).not.toContain("Edit");
     expect(theirs).not.toContain("Delete");
     const bots = await names("My bot's");
@@ -570,32 +580,56 @@ describe("changing a post", () => {
       ],
       { log: EDITS },
     );
-    const { user, log, run } = room;
+    const { user, log, run, onReact, show } = room;
     expect(log().getByText("edited")).toBeVisible();
-    const own = log().getByRole("button", {
-      name: "Thumbs up, 2 people: You and Ben",
-    });
-    expect(own).toHaveAttribute("aria-pressed", "true");
-    await user.click(own);
-    expect(run).toHaveBeenLastCalledWith({
-      op: "react",
-      room: "room",
-      post: "p1",
-      emoji: "👍",
-      on: false,
-    });
-    await choose(room, "Party?", "React");
-    await user.click(screen.getByRole("button", { name: "Heart" }));
-    expect(run).toHaveBeenLastCalledWith({
-      op: "react",
-      room: "room",
-      post: "p1",
-      emoji: "❤️",
-      on: true,
-    });
+    await user.click(
+      log().getByRole("button", { name: "Thumbs up, 2 people: You and Ben" }),
+    );
+    expect(onReact).toHaveBeenLastCalledWith("p1", "👍", false);
+    // From the press on, and only that one: nothing else waits for it.
+    expect(
+      log().getByRole("button", { name: "Thumbs up, 1 person: Ben" }),
+    ).toHaveAttribute("aria-pressed", "false");
+    expect(run).not.toHaveBeenCalled();
+    await choose(room, "Party?", "Heart");
+    expect(onReact).toHaveBeenLastCalledWith("p1", "❤️", true);
+    // The log has them, with one of a bot.
+    show([
+      entry(1, "Party?", {
+        reactions: [
+          { emoji: "👍", by: ["ben"] },
+          { emoji: "🎉", by: ["kai"] },
+          { emoji: "❤️", by: ["lea"] },
+          { emoji: "🫡", by: [`${KAI.id}:2`] },
+        ],
+      }),
+    ]);
+    expect(
+      log().getByRole("button", { name: "Heart, 1 person: You" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      log().getByRole("button", { name: /^🫡, 1 person: Scout/u }),
+    ).toBeVisible();
     await choose(room, "Party?", "Who reacted");
     expect(screen.getByRole("dialog")).toHaveTextContent("Kai");
   });
+
+  it("keeps to the emoji that an older server here knows, and says so", async () => {
+    const room = open([entry(1, "Party?")], { log: EDITS });
+    await choose(room, "Party?", "More emoji");
+    const dialog = screen.getByRole("dialog", { name: "Choose an emoji" });
+    expect(
+      await within(dialog).findByText(/^Other emoji work once/u, undefined, {
+        timeout: 20_000,
+      }),
+    ).toBeVisible();
+    const offered = within(dialog).getAllByRole("button");
+    expect(offered).toHaveLength(8);
+    await room.user.click(
+      within(dialog).getByRole("button", { name: "folded hands" }),
+    );
+    expect(room.onReact).toHaveBeenCalledExactlyOnceWith("p1", "🙏", true);
+  }, 30_000);
 
   it("offers to send again an edit that another server did not take", async () => {
     const { user, run } = open([mine], {

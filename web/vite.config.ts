@@ -160,18 +160,89 @@ function firstTheme(): Plugin {
   };
 }
 
-/** The licenses of the bundled fonts and PDF.js, by name, in node_modules. */
+/** What the picker shows of an emoji in one language. */
+interface Emoji {
+  readonly emoji: string;
+  readonly hexcode: string;
+  readonly label: string;
+  readonly tags?: readonly string[];
+  readonly group?: number;
+  readonly order?: number;
+  readonly version: number;
+  readonly skins?: readonly {
+    readonly emoji: string;
+    readonly tone: number | readonly number[];
+  }[];
+}
+
+/** The module that `src/emoji.d.ts` declares. */
+const EMOJI = "virtual:emoji";
+/** Skin tones and hair, which are no emoji of their own. */
+const COMPONENTS = 2;
+
+/**
+ * Serves the emoji with their English and Korean names and search words, in
+ * Unicode's order, out of emojibase-data: its files have far more than the
+ * picker needs.
+ */
+function emoji(): Plugin {
+  const read = (language: string) =>
+    JSON.parse(
+      readFileSync(
+        new URL(
+          `node_modules/emojibase-data/${language}/data.json`,
+          import.meta.url,
+        ),
+        "utf8",
+      ),
+    ) as readonly Emoji[];
+  return {
+    name: "croffle:emoji",
+    resolveId: (id) => (id === EMOJI ? `\0${EMOJI}` : null),
+    load(id) {
+      if (id !== `\0${EMOJI}`) return null;
+      const korean = new Map(read("ko").map((each) => [each.hexcode, each]));
+      const rows = read("en")
+        .filter(({ group }) => group !== undefined && group !== COMPONENTS)
+        .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+        .map(({ emoji, group, hexcode, label, tags = [], version, skins }) => {
+          const ko = korean.get(hexcode);
+          return [
+            emoji,
+            group,
+            version,
+            label,
+            tags.join("|"),
+            ko?.label ?? label,
+            ko?.tags?.join("|") ?? "",
+            // Of two people, those with the same tone.
+            (skins ?? [])
+              .filter(({ tone }) => typeof tone === "number")
+              .map((skin) => skin.emoji)
+              .join("|"),
+          ];
+        });
+      // A string parses faster than the literal it holds.
+      return `export default JSON.parse(${JSON.stringify(JSON.stringify(rows))});`;
+    },
+  };
+}
+
+/** The licenses of what is bundled, by name, in this folder. */
 const LICENSES = {
-  geist: "@fontsource-variable/geist/LICENSE",
-  "geist-mono": "@fontsource-variable/geist-mono/LICENSE",
-  pdfjs: "pdfjs-dist/LICENSE",
-  "pdfjs-cmaps": "pdfjs-dist/cmaps/LICENSE",
-  pretendard: "pretendard/dist/LICENSE.txt",
+  geist: "node_modules/@fontsource-variable/geist/LICENSE",
+  "geist-mono": "node_modules/@fontsource-variable/geist-mono/LICENSE",
+  pdfjs: "node_modules/pdfjs-dist/LICENSE",
+  "pdfjs-cmaps": "node_modules/pdfjs-dist/cmaps/LICENSE",
+  pretendard: "node_modules/pretendard/dist/LICENSE.txt",
+  emojibase: "node_modules/emojibase-data/LICENSE",
+  // The names of the emoji come from its CLDR.
+  unicode: "licenses/unicode.txt",
 };
 
 /**
- * Puts them in the build, as OFL-1.1, Apache-2.0, and Adobe's license of the
- * CMaps ask. The engine serves only `assets/`, so these stay files of the
+ * Puts them in the build, as OFL-1.1, Apache-2.0, MIT, the Unicode License,
+ * and Adobe's license of the CMaps ask. The engine serves only `assets/`, so these stay files of the
  * installation.
  */
 function licenses(): Plugin {
@@ -183,9 +254,7 @@ function licenses(): Plugin {
         this.emitFile({
           type: "asset",
           fileName: `licenses/${name}.txt`,
-          source: readFileSync(
-            new URL(`node_modules/${path}`, import.meta.url),
-          ),
+          source: readFileSync(new URL(path, import.meta.url)),
         });
       }
     },
@@ -251,6 +320,7 @@ export default defineConfig({
     linkedDependencyMaps(),
     preloadApp(),
     firstTheme(),
+    emoji(),
     licenses(),
   ],
   server: {

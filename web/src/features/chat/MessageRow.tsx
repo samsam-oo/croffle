@@ -62,6 +62,7 @@ export function MessageRow({
   sought = false,
   state = null,
   note,
+  reactions,
   barOf,
   onSwipe,
   children,
@@ -86,6 +87,8 @@ export function MessageRow({
   readonly state?: ReactNode;
   /** More about that, on a line of its own. */
   readonly note?: ReactNode;
+  /** Its ReactionChips, right below its bubbles. */
+  readonly reactions?: ReactNode;
   /** Called only while the pointer or the keyboard is on the message. */
   readonly barOf?: (() => MessageBar) | undefined;
   /** Answers it as a finger pulls it to the left. */
@@ -176,6 +179,7 @@ export function MessageRow({
         )}
       >
         {children}
+        {reactions}
         <MessageFoot
           mine={mine}
           state={state}

@@ -318,6 +318,7 @@ const ABILITIES: Readonly<Record<string, RoomAbility>> = {
   live: "live",
   files: "files",
   edits: "edits",
+  reactions: "reactions",
 };
 /** Posts that wait for another server at once, far more than one person has. */
 const MAX_PENDING_POSTS = 1024;

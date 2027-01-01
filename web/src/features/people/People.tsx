@@ -301,6 +301,14 @@ export function usePeople(
     // The next time it is asked for says how it went.
     if (room !== null) post(key, { op: "fetch", room }).catch(() => undefined);
   }, [key, room]);
+  // The log tells of it, so nothing is read again and nothing else waits.
+  const onReact = useCallback(
+    (target: string, emoji: string, on: boolean) =>
+      room === null
+        ? Promise.reject(new Error("Disconnected"))
+        : post(key, { op: "react", room, post: target, emoji, on }),
+    [key, room],
+  );
   const onLatest = useCallback(() => {
     if (room !== null && cursor !== null)
       navigate("chat", `shared/${room}`, "replace");
@@ -317,6 +325,7 @@ export function usePeople(
             visits,
             onTyping,
             onFetch,
+            onReact,
             onLatest,
           },
     [
@@ -328,6 +337,7 @@ export function usePeople(
       visits,
       onTyping,
       onFetch,
+      onReact,
       onLatest,
     ],
   );

@@ -1,5 +1,5 @@
 /** What the log tells of a friend or group chat, as its screen shows it. */
-import { t, type PlainKey } from "../../i18n";
+import { t } from "../../i18n";
 import type { ChatEvent, FileType } from "../connection";
 import type { SendAction, Sent } from "./roomRows";
 import {
@@ -178,18 +178,6 @@ export function filesBlocked(local: Local, say = t): string | null | undefined {
     ? say("people.files.unavailable")
     : say("people.files.older", { names });
 }
-
-/** The emoji a post can get; the engine takes no other. */
-export const REACTIONS = [
-  { emoji: "👍", name: "people.react.thumbsUp" },
-  { emoji: "👎", name: "people.react.thumbsDown" },
-  { emoji: "❤️", name: "people.react.heart" },
-  { emoji: "😂", name: "people.react.laugh" },
-  { emoji: "😮", name: "people.react.surprise" },
-  { emoji: "😢", name: "people.react.sad" },
-  { emoji: "🎉", name: "people.react.party" },
-  { emoji: "🙏", name: "people.react.thanks" },
-] as const satisfies readonly { emoji: string; name: PlainKey }[];
 
 /**
  * Why no post can be edited, deleted or reacted to now, null when they can;

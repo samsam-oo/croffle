@@ -16,8 +16,10 @@ import { forkProblem } from "../roster/TreeDialogModel";
 import type { MessageAction, MessageBar } from "./MessageFoot";
 import type { MessageMenuEvent } from "./MessageText";
 import { exactTime } from "./messageTime";
+import type { Reacting } from "./Reactions";
 import { reveal } from "./text";
 import { useMessageLink } from "./useMessageLink";
+import { useReacting, type ReactionSource } from "./useReacting";
 
 /** A message, as far as what can be done with it goes. */
 export interface MessageTarget {
@@ -65,12 +67,16 @@ function entryOf({ label, icon, run }: MessageAction): QuickAction {
   return { label, icon, onSelect: run };
 }
 
+/** Room between the bar and the reactions that open under it, in px. */
+const STRIP_GAP = 4;
+
 /** What takes a message, or what follows it, away. */
 const TAKES_BACK = new Set(["rewind", "delete", "discard"]);
 
 /**
- * The menu of a message: reactions first, and what takes it back set apart.
- * A bot's chat is edited from the bar, which a finger has not.
+ * The menu of a message, what takes it back set apart. Reactions are a strip
+ * of their own, or first where they only tell why there are none now. A bot's
+ * chat is edited from the bar, which a finger has not.
  */
 function entriesOf(
   actions: readonly MessageAction[],
@@ -79,13 +85,10 @@ function entriesOf(
   const offered = touch
     ? actions
     : actions.filter(({ id, bar }) => !(id === "edit" && bar === true));
-  const first = offered.filter(({ id }) => id === "react");
-  return [...first, ...offered.filter(({ id }) => id !== "react")].map(
-    (action) => ({
-      ...entryOf(action),
-      apart: !touch && TAKES_BACK.has(action.id),
-    }),
-  );
+  return offered.map((action) => ({
+    ...entryOf(action),
+    apart: !touch && TAKES_BACK.has(action.id),
+  }));
 }
 
 /**
@@ -93,13 +96,14 @@ function entriesOf(
  * takes what a message's bubble reports and opens the menu, and `barOf` is
  * the bar below that message; both stay the same while the options do. One
  * list makes the two, in the same order. `copy` does what "Copy" does with a
- * text, and says so.
+ * text, and says so. `reacting` is what the rows need to show reactions.
  */
 export function useMessageActions<T extends MessageTarget>({
   urlOf,
   answers,
   onReply,
   branching,
+  reactions,
   others,
 }: {
   /** The link to the message with that key; null, or left out, for none. */
@@ -110,17 +114,21 @@ export function useMessageActions<T extends MessageTarget>({
   readonly onReply?: ((target: T) => void) | undefined;
   /** Left out where the chat can neither be forked nor go back. */
   readonly branching?: Branching | undefined;
+  /** Left out where no message gets reactions. */
+  readonly reactions?: ReactionSource | undefined;
   /** What else a kind of chat offers for a message, stable. */
   readonly others?: ((target: T) => readonly MessageAction[]) | undefined;
 }): {
   readonly open: (event: MessageMenuEvent, target: T) => void;
   readonly barOf: (target: T) => MessageBar;
   readonly copy: (shown: string) => void;
+  readonly reacting: Reacting;
   readonly overlays: ReactNode;
 } {
   const t = useT();
   const { open: openActions, menu } = useQuickActions();
   const { copyLink, copyMessage, tell, feedback } = useMessageLink();
+  const { reacting, offer, overlay } = useReacting(reactions, tell);
   const copy = useCallback(
     (shown: string) => {
       copyMessage(copyOf(shown));
@@ -299,14 +307,19 @@ export function useMessageActions<T extends MessageTarget>({
         touch && !(event.currentTarget instanceof HTMLButtonElement)
           ? event.currentTarget
           : null;
+      const react = target.unsent === undefined ? offer(target.key) : null;
       openActions(
         event,
         (beside) =>
           entriesOf(
-            actionsOf(target, { held, beside, clicked: !touch }),
+            [
+              ...(react !== null && "action" in react ? [react.action] : []),
+              ...actionsOf(target, { held, beside, clicked: !touch }),
+            ],
             touch,
           ),
         {
+          strip: react !== null && "strip" in react ? react.strip : undefined,
           // A mouse has it at the time below the message.
           heading:
             touch && target.at !== undefined ? exactTime(target.at) : undefined,
@@ -317,13 +330,29 @@ export function useMessageActions<T extends MessageTarget>({
         },
       );
     },
-    [openActions, actionsOf],
+    [openActions, actionsOf, offer],
   );
   const barOf = useCallback(
     (target: T): MessageBar => {
       const all = actionsOf(target);
       const others = all.filter(({ bar }) => bar !== true);
+      const react = target.unsent === undefined ? offer(target.key) : null;
       return {
+        onReact:
+          react === null
+            ? undefined
+            : (event, onClose) => {
+                if ("action" in react) {
+                  react.action.run();
+                  onClose();
+                  return;
+                }
+                openActions(event, () => [], {
+                  strip: react.strip,
+                  gap: STRIP_GAP,
+                  onClose,
+                });
+              },
         actions: all.filter(({ bar }) => bar === true),
         onMore:
           others.length === 0
@@ -333,15 +362,17 @@ export function useMessageActions<T extends MessageTarget>({
               },
       };
     },
-    [openActions, actionsOf],
+    [openActions, actionsOf, offer],
   );
   return {
     open,
     barOf,
     copy,
+    reacting,
     overlays: (
       <>
         {menu}
+        {overlay}
         {feedback}
       </>
     ),
