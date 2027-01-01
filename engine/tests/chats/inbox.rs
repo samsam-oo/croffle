@@ -302,6 +302,21 @@ async fn vault_dispatches_are_private_to_the_workspace_and_age_out_without_chat_
 }
 
 #[tokio::test]
+async fn accounts_that_read_at_once_each_get_their_own_feed() {
+    let (harness, _home) = start().await;
+    let owner = Device::owner(&harness).await;
+    let member = owner.invite("member").await;
+    let chat = create_chat(&owner, "Scout").await;
+    turn(&harness, &owner, chat, "assistant", "For the owner").await;
+    let (first, again, other) =
+        tokio::join!(owner.read(INBOX), owner.read(INBOX), member.read(INBOX));
+    assert_eq!(only(&first)["body"], "For the owner");
+    assert_eq!(only(&again)["body"], "For the owner");
+    other.assert_json(200, r#"{"items":[]}"#);
+    finish(harness).await;
+}
+
+#[tokio::test]
 async fn a_late_device_cannot_read_a_newer_reply_or_another_accounts_inbox() {
     let (harness, _home) = start().await;
     let owner = Device::owner(&harness).await;

@@ -12,13 +12,18 @@ macro_rules! cutoff {
 
 mod chats;
 mod social;
+#[cfg(test)]
+mod tests;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, PoisonError};
 
+use axum::body::Bytes;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use futures_util::TryStreamExt as _;
+use futures_util::future::{BoxFuture, Shared, WeakShared};
+use futures_util::{FutureExt as _, TryStreamExt as _};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
@@ -31,6 +36,34 @@ use crate::{Fault, api};
 
 /// Space for 100 occurrence IDs of up to 128 ASCII bytes each.
 pub(crate) const MAX_BYTES: usize = 16 * 1024;
+
+type Load = BoxFuture<'static, Result<Bytes, Fault>>;
+
+/// The feeds being read for this account, by what their entity tag hashes.
+/// Only their readers keep them: the last one to leave ends the work, and no
+/// feed or fault is left for a later request.
+#[derive(Clone, Default)]
+pub(crate) struct Loads(Arc<Mutex<HashMap<[u8; 32], WeakShared<Load>>>>);
+
+impl Loads {
+    /// Joins the running read of `digest`, or starts `read`.
+    fn join(
+        &self,
+        digest: [u8; 32],
+        read: impl Future<Output = Result<Bytes, Fault>> + Send + 'static,
+    ) -> Shared<Load> {
+        let mut loads = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(load) = loads.get(&digest).and_then(WeakShared::upgrade)
+            && load.peek().is_none()
+        {
+            return load;
+        }
+        loads.retain(|_, load| load.upgrade().is_some());
+        let load = read.boxed().shared();
+        loads.extend(load.downgrade().map(|weak| (digest, weak)));
+        load
+    }
+}
 
 #[derive(Serialize)]
 pub(crate) struct Item {
@@ -79,25 +112,34 @@ pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Re
 // Sample every validator before projecting the items. A change racing the
 // projection will thus invalidate the next poll, even across engines. The
 // source stamps include time-based transitions without new events.
+// Requests that sampled the same validators share one read, so devices that
+// ask together or again before it ends do not multiply its work.
 async fn snapshot(state: &AppState, headers: &HeaderMap) -> Result<Response, Fault> {
     let device = api::device(state, headers).await?;
     let language = Language::of(&state.pool, device).await?;
     let in_log = log::in_log(state.accounts.control()).await?;
     let (stamp, cutoff) = stamp(state, false, in_log).await?;
-    let digest = stamp
+    let digest: [u8; 32] = stamp
         .chain_update(chats::stamp(state).await?)
         .chain_update([language as u8])
-        .finalize();
+        .finalize()
+        .into();
     let tag = HeaderValue::from_str(&format!("W/\"{}\"", hex::encode(digest)))
         .map_err(|_| Fault::Unavailable)?;
     let mut response = if headers.get(header::IF_NONE_MATCH) == Some(&tag) {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
-        let mut items = items(state, language, in_log).await?;
-        apply_reads(state, &mut items).await?;
-        // The failure source cannot know about an explicit resolution.
-        items.retain(|item| item.pending || item.at >= cutoff);
-        api::respond(StatusCode::OK, &Feed { items })
+        let reader = state.clone();
+        let feed = state.inbox_loads.join(digest, async move {
+            let mut items = items(&reader, language, in_log).await?;
+            apply_reads(&reader, &mut items).await?;
+            // The failure source cannot know about an explicit resolution.
+            items.retain(|item| item.pending || item.at >= cutoff);
+            serde_json::to_vec(&Feed { items })
+                .map(Bytes::from)
+                .map_err(|_| Fault::Unavailable)
+        });
+        http::json(StatusCode::OK, feed.await?)
     };
     response.headers_mut().insert(header::ETAG, tag);
     Ok(response)

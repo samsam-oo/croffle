@@ -91,6 +91,8 @@ pub struct AppState {
     pub channels: Channels,
     /// Optional Apple and Web Push notifications; unconfigured by default.
     pub notifications: Notifications,
+    /// Inbox feeds being read for this account.
+    pub(crate) inbox_loads: crate::inbox::Loads,
     /// Usage and crash reporting; never transmits unless configured.
     pub telemetry: Telemetry,
     web: Option<WebAssets>,
@@ -208,6 +210,7 @@ impl AppState {
             logins: ai::login::Logins::default(),
             channels: Channels::default(),
             notifications: Notifications::default(),
+            inbox_loads: crate::inbox::Loads::default(),
             telemetry: Telemetry::default(),
             web: None,
         }

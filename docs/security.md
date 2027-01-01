@@ -3559,6 +3559,12 @@ device can access its account's `GET /api/inbox` or change its read marks
 Neither operation answers a question or authorizes anything. Decisions
 still go through the original request and its access checks.
 
+The database ends a chat query of the Inbox after three seconds. The read
+or change then answers `unavailable`, never an empty or partial Inbox, and
+records nothing. Simultaneous reads of one account with the same entity tag
+share one result; it is not kept for later requests, and accounts never
+share one.
+
 Previews can disclose private conversations to anyone using a paired
 device. Treat names and excerpts as untrusted. Don't include channel
 messages or private reply drafts. A channel approval uses session `0`,

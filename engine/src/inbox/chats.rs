@@ -2,20 +2,27 @@
 //! them. Cursor IDs keep a read or a dismissal tied to one occurrence. A copy
 //! (`origin`) is never an occurrence of its own.
 
+use std::time::Duration;
+
 use futures_util::TryStreamExt as _;
-use sqlx::Row as _;
 use sqlx::postgres::PgRow;
+use sqlx::{PgConnection, Row as _};
 
 use super::{Item, Sender};
 use crate::chat::reply;
 use crate::chat::tree;
 use crate::http::AppState;
 use crate::notifications::{self, Language};
-use crate::{Fault, guard};
+use crate::{Fault, db, guard};
 
 /// Longest action offered for a decision in the Inbox. A longer one is
 /// reviewed in its chat, never cut.
 const MAX_ACTION_CHARS: i32 = 2000;
+
+/// Longest the server works on one of the queries below. Each normally takes
+/// a fraction of a second. Devices ask again and again, so without a limit a
+/// slow one piles up until no connection is left for anything else.
+const READ_LIMIT: Duration = Duration::from_secs(3);
 
 macro_rules! running {
     ($turn:literal) => {
@@ -146,11 +153,18 @@ const FAILURES: &str = concat!(
 );
 
 pub(crate) async fn failures(state: &AppState, language: Language) -> Result<Vec<Item>, Fault> {
+    let mut tx = db::bounded(&state.pool, READ_LIMIT).await?;
+    let items = failed(&mut tx, language).await?;
+    tx.commit().await?;
+    Ok(items)
+}
+
+async fn failed(db: &mut PgConnection, language: Language) -> Result<Vec<Item>, Fault> {
     let texts = language.texts();
     let mut rows = sqlx::query(FAILURES)
         .bind(tree::NEW_CHAT)
         .bind(tree::MAX_TITLE_CHARS as i32)
-        .fetch(&state.pool);
+        .fetch(db);
     let mut items = Vec::new();
     while let Some(row) = rows.try_next().await? {
         let body = match row.try_get("reason")? {
@@ -218,11 +232,15 @@ const REPLIES: &str = concat!(
     ") ORDER BY r.cursor DESC, p.cursor"
 );
 
-async fn replies(state: &AppState, language: Language, items: &mut Vec<Item>) -> Result<(), Fault> {
+async fn replies(
+    db: &mut PgConnection,
+    language: Language,
+    items: &mut Vec<Item>,
+) -> Result<(), Fault> {
     let mut rows = sqlx::query(REPLIES)
         .bind(tree::NEW_CHAT)
         .bind(tree::MAX_TITLE_CHARS as i32)
-        .fetch(&state.pool);
+        .fetch(db);
     let mut reply = reply::Reply::default();
     let mut caption = None;
     while let Some(row) = rows.try_next().await? {
@@ -306,7 +324,7 @@ const REQUESTS: &str = concat!(
 );
 
 async fn requests(
-    state: &AppState,
+    db: &mut PgConnection,
     language: Language,
     items: &mut Vec<Item>,
 ) -> Result<(), Fault> {
@@ -315,7 +333,7 @@ async fn requests(
         .bind(tree::NEW_CHAT)
         .bind(tree::MAX_TITLE_CHARS as i32)
         .bind(MAX_ACTION_CHARS)
-        .fetch(&state.pool);
+        .fetch(db);
     while let Some(row) = rows.try_next().await? {
         let status: &str = row.try_get("status")?;
         let (kind, body) = match row.try_get("kind")? {
@@ -409,9 +427,11 @@ fn item(
 }
 
 pub(crate) async fn items(state: &AppState, language: Language) -> Result<Vec<Item>, Fault> {
-    let mut items = failures(state, language).await?;
-    requests(state, language, &mut items).await?;
-    replies(state, language, &mut items).await?;
+    let mut tx = db::bounded(&state.pool, READ_LIMIT).await?;
+    let mut items = failed(&mut tx, language).await?;
+    requests(&mut tx, language, &mut items).await?;
+    replies(&mut tx, language, &mut items).await?;
+    tx.commit().await?;
     items.sort_unstable_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
     Ok(items)
 }
