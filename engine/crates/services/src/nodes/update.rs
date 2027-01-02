@@ -4,7 +4,7 @@ use super::*;
 
 const RECONNECT_LIMIT: Duration = Duration::from_secs(300);
 
-#[derive(Clone, Default, Debug, Deserialize, Serialize)]
+#[derive(Clone, Default, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Status {
     version: String,
@@ -117,7 +117,9 @@ async fn authorized(state: &Services, device: i64, node: i64) -> Result<(), Faul
 }
 
 impl Hub {
-    pub(super) fn update_status(&self, node: i64, conn: u64, text: &str) -> Result<(), Fault> {
+    /// Takes what a node says of itself; whether that is news. A node repeats
+    /// it every second, and each page reads all of it again on any news.
+    pub(super) fn update_status(&self, node: i64, conn: u64, text: &str) -> Result<bool, Fault> {
         if !text.trim_ascii_start().starts_with('{') {
             return Err(Fault::Invalid);
         }
@@ -130,6 +132,9 @@ impl Hub {
             return Err(Fault::Forbidden);
         }
         let previous = table.updates.remove(&node);
+        let before = previous
+            .as_ref()
+            .map(|tracked| (tracked.conn, tracked.status.clone()));
         let pending = previous.and_then(|tracked| tracked.pending);
         let mut tracked = Tracked {
             conn,
@@ -151,8 +156,10 @@ impl Hub {
             }
         }
         tracked.expire();
+        let news =
+            before.is_none_or(|(conn, status)| conn != tracked.conn || status != tracked.status);
         table.updates.insert(node, tracked);
-        Ok(())
+        Ok(news)
     }
 
     fn update_view(

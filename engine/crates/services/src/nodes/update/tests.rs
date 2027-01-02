@@ -67,6 +67,19 @@ async fn node_update_dispatch_is_dedicated_and_reserves_admission_until_result()
 }
 
 #[tokio::test]
+async fn node_update_status_is_news_only_when_it_changed() {
+    let hub = Hub::default();
+    let (frames, _incoming) = mpsc::channel(4);
+    let attached = hub.attach(7, ALL, ALL, frames);
+    let news = |state, busy| hub.update_status(7, attached.conn, &status("1.0.5", state, busy));
+    assert_eq!(news("idle", false), Ok(true));
+    assert_eq!(news("idle", false), Ok(false));
+    assert_eq!(news("idle", true), Ok(true));
+    assert_eq!(news("idle", true), Ok(false));
+    assert_eq!(news("failed", true), Ok(true));
+}
+
+#[tokio::test]
 async fn node_update_busy_force_reconnect_rollback_and_timeout_are_distinct() {
     let hub = Hub::default();
     let (frames, mut incoming) = mpsc::channel(8);

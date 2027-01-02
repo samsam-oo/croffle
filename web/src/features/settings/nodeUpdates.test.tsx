@@ -158,8 +158,53 @@ describe("the update of a node", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(starts).toHaveLength(1);
     answerStart = () => json(202, { ...CURRENT, state: "downloading" });
+    // The rest of a double click on the first one.
     await user.click(ask);
+    expect(starts).toHaveLength(1);
+    await confirm(user, `Confirm: ${UPDATE}`);
     expect(starts[1]).toEqual({ version: "1.0.6", force: true });
+  });
+
+  it("asks anew when there is another version by now", async () => {
+    status = { ...CURRENT, busy: true };
+    const user = userEvent.setup();
+    renderNodes();
+    await user.click(await button(UPDATE));
+    await report({ busy: true, latest_version: "1.0.7" });
+    await confirm(user, UPDATE);
+    expect(starts).toEqual([]);
+    await confirm(user, `Confirm: ${UPDATE}`);
+    expect(starts).toEqual([{ version: "1.0.7", force: true }]);
+  });
+
+  it("waits for one answer before it asks again, however much is new", async () => {
+    renderNodes();
+    await button(UPDATE);
+    const answered = vi.mocked(fetch).getMockImplementation();
+    const held: (() => void)[] = [];
+    vi.mocked(fetch).mockImplementation(
+      (...asked) =>
+        new Promise((resolve, reject) => {
+          held.push(() => {
+            answered?.(...asked).then(resolve, reject);
+          });
+        }),
+    );
+    for (let count = 0; count < 20; count += 1) {
+      await report({ latest_version: "1.0.7" });
+    }
+    expect(held).toHaveLength(1);
+    await act(async () => {
+      held[0]?.();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    // What came meanwhile is asked for once.
+    expect(held).toHaveLength(2);
+    await act(async () => {
+      held[1]?.();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(row()).toHaveTextContent("Version 1.0.7 available");
   });
 
   it.each([

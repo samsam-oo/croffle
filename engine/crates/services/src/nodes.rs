@@ -2191,8 +2191,9 @@ impl Connection {
                 frame = self.receive() => {
                     let frame = frame?;
                     if frame.kind == "update_status" {
-                        hub.update_status(node, attached.conn, &frame.text)?;
-                        state.changes.publish(croffle_proto::v1::RpcMethod::NodeUpdateStatus);
+                        if hub.update_status(node, attached.conn, &frame.text)? {
+                            state.changes.publish(croffle_proto::v1::RpcMethod::NodeUpdateStatus);
+                        }
                     } else if frame.kind == "vault_catalog" {
                         hub.register_providers(pool, node, attached.conn, self.address.https(), &frame.data)?;
                         state.changes.publish(croffle_proto::v1::RpcMethod::VaultGet);

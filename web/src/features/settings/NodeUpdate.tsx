@@ -10,6 +10,7 @@ import { t } from "../../i18n";
 import {
   Button,
   CopyButton,
+  DOUBLE_MS,
   SettingsGroup,
   SettingsRow,
   SettingsSection,
@@ -132,14 +133,23 @@ function useUpdateStep({
 }: NodeUpdateProps) {
   const step = update === undefined ? null : updateStep(update, app);
   const status = useRef<HTMLSpanElement>(null);
+  const began = useRef(-Infinity);
   const begin = (force: boolean) => {
+    const now = performance.now();
+    // Refused meanwhile, it asks: not answered by the same double click.
+    if (now - began.current < DOUBLE_MS) return;
+    began.current = now;
     onStart(force);
     // The button leaves while it runs: the words keep its focus.
     status.current?.focus({ preventScroll: true });
   };
-  const press = useSecondPress(() => {
-    begin(true);
-  }, step?.kind);
+  const press = useSecondPress(
+    () => {
+      begin(true);
+      // What the first press was told about: this step, to this version.
+    },
+    step === null ? null : `${step.kind} ${update?.status.latest ?? ""}`,
+  );
   const [spelled, setSpelled] = useState(false);
   if (step === null) return null;
 
