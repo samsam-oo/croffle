@@ -2,6 +2,8 @@
 //! `croffle.channel_history`: those of its conversations, its own posts
 //! ([`sent`]), and background nobody is answered for ([`ambient`]).
 
+use std::borrow::Cow;
+
 use croffle_proto::{MAX_CHAT_TEXT_BYTES, v1};
 use serde::Serialize;
 use serde_json::json;
@@ -12,7 +14,7 @@ use super::policy::{self, Incoming};
 use super::registry::{self, Connection};
 use super::{MAX_RECENT_TEXT_BYTES, UNTRUSTED, fit, valid_id};
 use crate::db::PgPool;
-use crate::text::MAX_TOOL_ANSWER;
+use crate::text::{MAX_TOOL_ANSWER, chat_links};
 use crate::{Fault, events, guard};
 
 /// Sources of messages that are not a person's nor from a croffle bot:
@@ -226,7 +228,7 @@ pub async fn recent(
             break;
         }
         let batch_len = rows.len();
-        for message in rows {
+        for mut message in rows {
             scan_before = Some(message.row_id);
             if !message.bot && !readable(c, &message.from) {
                 continue;
@@ -234,6 +236,20 @@ pub async fn recent(
             if messages.len() == limit as usize {
                 next_cursor = oldest_row_id;
                 break 'pages;
+            }
+            // Stored channel text is bounded at ingest. Do not expose a token
+            // whose closing bracket may have been outside that stored prefix.
+            let shown = if message.text.len() + 3 >= MAX_RECENT_TEXT_BYTES {
+                chat_links::prefix(&message.text)
+            } else {
+                chat_links::titles(&message.text)
+            };
+            match shown {
+                Cow::Borrowed(shown) => {
+                    let len = shown.len();
+                    message.text.truncate(len);
+                }
+                Cow::Owned(shown) => message.text = guard::withhold(shown),
             }
             let encoded = serde_json::to_string(&message).map_err(|_| Fault::Invalid)?;
             let outer_escapes = encoded

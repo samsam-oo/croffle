@@ -32,6 +32,7 @@
 //!   One that is not in that chat is left out. Only
 //!   devices read these: no bot is told of them here.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -45,7 +46,7 @@ use serde::{Deserialize, Serialize};
 use crate::api::HistoryPost;
 use crate::http;
 use crate::services::Services;
-use crate::text::json_line;
+use crate::text::{chat_links, json_line};
 use crate::{Fault, accounts, api, events, guard};
 
 use crate::events::posts;
@@ -105,7 +106,9 @@ macro_rules! units {
 /// pieces hold more than 16 KiB when others follow.
 const NAMED: &str = "\
     SELECT e.cursor, e.kind, e.bot_id, coalesce(b.name, '') AS name, e.actor_id, \
-           left(coalesce(i.text, e.text), $3) AS text, e.image_count, e.file_count \
+           left(coalesce(i.text, e.text), $3) AS text, \
+           char_length(left(coalesce(i.text, e.text), $3 + 1)) > $3 AS clipped, \
+           e.image_count, e.file_count \
     FROM croffle.events e \
     JOIN croffle.sessions s ON s.id = e.session_id AND NOT s.channel_only \
     LEFT JOIN croffle.bot_records b ON b.id = e.bot_id \
@@ -135,6 +138,7 @@ struct Named {
     name: String,
     actor_id: i64,
     text: String,
+    clipped: bool,
     image_count: i32,
     file_count: i32,
 }
@@ -245,12 +249,12 @@ struct Part {
 /// offset `$7`, as far as `$8` units need. The limit ends the scan early: two
 /// stored pieces in a row hold more than 16 KiB.
 const TEXTS: &str = concat!(
-    "SELECT q.cursor, p.at, p.text \
+    "SELECT q.cursor, p.at, p.text, p.total \
      FROM unnest($2::bigint[], $3::bigint[], $4::bigint[], $5::bigint[], $6::boolean[], \
                  $7::bigint[]) AS q (cursor, bot, turn, ended, whole, start) \
      CROSS JOIN LATERAL ( \
-         SELECT m.at, m.text FROM ( \
-             SELECT e.cursor, e.text, u.units, \
+         SELECT m.at, m.text, m.total FROM ( \
+             SELECT e.cursor, e.text, u.units, sum(u.units) OVER () AS total, \
                     sum(u.units) OVER (ORDER BY e.cursor) - u.units AS at \
              FROM croffle.events e \
              CROSS JOIN LATERAL (SELECT ",
@@ -299,7 +303,7 @@ pub async fn load(
             let (text, cut, id) = if event.is_part() {
                 replies.remove(&event.cursor)?
             } else {
-                let (text, cut) = start(&event.text, chars);
+                let (text, cut) = start(&event.text, chars, event.clipped);
                 (text, cut, Some(event.cursor))
             };
             let quote = Quote {
@@ -347,9 +351,9 @@ async fn replies(
         });
     }
     // Two units a character are the most.
-    let units = i64::try_from(2 * chars + SLACK).map_err(|_| Fault::Invalid)?;
+    let limit_units = i64::try_from(2 * chars + SLACK).map_err(|_| Fault::Invalid)?;
     let column = |value: fn(&Part) -> i64| parts.iter().map(value).collect::<Vec<i64>>();
-    let pieces: Vec<(i64, i64, String)> = sqlx::query_as(TEXTS)
+    let pieces: Vec<(i64, i64, String, i64)> = sqlx::query_as(TEXTS)
         .bind(session)
         .bind(column(|part| part.cursor))
         .bind(column(|part| part.bot_id))
@@ -357,14 +361,14 @@ async fn replies(
         .bind(column(|part| part.ended))
         .bind(parts.iter().map(|part| part.whole).collect::<Vec<bool>>())
         .bind(&starts)
-        .bind(units)
+        .bind(limit_units)
         .fetch_all(pool)
         .await?;
-    let mut texts: HashMap<i64, (i64, String)> = HashMap::with_capacity(parts.len());
-    for (cursor, at, piece) in pieces {
+    let mut texts: HashMap<i64, (i64, String, i64)> = HashMap::with_capacity(parts.len());
+    for (cursor, at, piece, total) in pieces {
         texts
             .entry(cursor)
-            .or_insert_with(|| (at, String::new()))
+            .or_insert_with(|| (at, String::new(), total))
             .1
             .push_str(&piece);
     }
@@ -375,7 +379,12 @@ async fn replies(
             let (text, cut) = texts
                 .get(&part.cursor)
                 .map_or_else(Default::default, |read| {
-                    start(section(&read.1, read.0, from, &part.splits), chars)
+                    // Split on the stored UTF-16 offsets before changing any text.
+                    let text = section(&read.1, read.0, from, &part.splits);
+                    let at_end =
+                        text.as_bytes().as_ptr_range().end == read.1.as_bytes().as_ptr_range().end;
+                    let clipped = at_end && read.0 + units(&read.1) < read.2;
+                    start(text, chars, clipped)
                 });
             let id = part.worded.then_some(part.ended);
             (part.cursor, (text, cut, id))
@@ -414,11 +423,17 @@ pub fn byte(text: &str, offset: i64) -> usize {
 
 /// The first `chars` characters of `text` without the white space around it,
 /// and whether it goes on.
-fn start(text: &str, chars: usize) -> (String, bool) {
+fn start(text: &str, chars: usize, clipped: bool) -> (String, bool) {
+    let continued = clipped && !text.trim().is_empty();
+    let text = if clipped {
+        chat_links::prefix(text)
+    } else {
+        chat_links::titles(text)
+    };
     let text = text.trim();
     match text.char_indices().nth(chars) {
         Some((end, _)) => (text[..end].to_owned(), true),
-        None => (text.to_owned(), false),
+        None => (text.to_owned(), continued),
     }
 }
 
@@ -747,6 +762,7 @@ const REPLIES: &str = concat!(
 );
 
 fn excerpt(text: &str) -> String {
+    let text = chat_links::titles(text);
     let mut line = String::new();
     let mut left = 80;
     for word in text.split_whitespace() {
@@ -919,6 +935,9 @@ impl ShownPost {
     /// The first [`SHOWN_CHARS`] characters of `event`, a post.
     fn new(event: v1::Event) -> Option<Self> {
         let mut text = event.text;
+        if let Cow::Owned(shown) = chat_links::titles(&text) {
+            text = shown;
+        }
         if let Some((end, _)) = text.char_indices().nth(SHOWN_CHARS) {
             text.truncate(end);
         }
@@ -947,6 +966,94 @@ mod tests {
         assert_eq!(section("가\nend", 7, 9, &splits), "end");
         assert_eq!(section(text, 0, 12, &splits), "");
         assert_eq!(section(text, 0, 90, &splits), "");
+    }
+
+    #[test]
+    fn quote_previews_decode_once_before_character_and_byte_cuts() {
+        let raw = "😀 #[42:%23%5B7:안쪽%5D] tail";
+        let (text, cut) = start(raw, SHOWN_CHARS, false);
+        assert_eq!(text, "😀 ##[7:안쪽] tail");
+        assert!(!cut);
+        let mut quote = Quote {
+            cursor: 7,
+            user: true,
+            bot: 3,
+            name: String::new(),
+            actor: 1,
+            text,
+            cut,
+            images: 0,
+            files: 0,
+            id: Some(7),
+        };
+        assert_eq!(quote.line(TOLD_BYTES).text, "😀 ##[7:안쪽] tail");
+
+        let head = "a".repeat(MARK_BYTES - 11);
+        quote.text = start(&format!("{head}#[42:제목] tail"), TOLD_CHARS, false).0;
+        assert_eq!(quote.line(MARK_BYTES).text, format!("{head}#제목 …"));
+        quote.text = start(
+            &format!("#[42:Bearer {}]", "Ab1".repeat(12)),
+            TOLD_CHARS,
+            false,
+        )
+        .0;
+        assert_eq!(quote.line(TOLD_BYTES).text, guard::WITHHELD);
+
+        let raw = format!("{}#[42:제목] end", "a".repeat(SHOWN_CHARS - 1));
+        let (text, cut) = start(&raw, SHOWN_CHARS, false);
+        assert_eq!(text, format!("{}#", "a".repeat(SHOWN_CHARS - 1)));
+        assert!(cut);
+        assert_eq!(
+            start("before #[42:제", 100, true),
+            ("before".to_owned(), true)
+        );
+        assert_eq!(start("   \n", 100, true), (String::new(), false));
+        assert_eq!(
+            start("before #[42:제", 100, false),
+            ("before #[42:제".to_owned(), false)
+        );
+        for invalid in ["#[042:title]", "#[42:%2f]", "#[42:bad\nlabel]"] {
+            assert_eq!(start(invalid, 100, false), (invalid.to_owned(), false));
+        }
+    }
+
+    #[test]
+    fn quote_parts_keep_raw_utf16_boundaries_before_rendering_titles() {
+        let first = "😀 #[42:제목]\n";
+        let text = format!("{first}next #[43:다음]");
+        let split = units(first);
+        assert_eq!(
+            start(section(&text, 0, 0, &[split]), 100, false),
+            ("😀 #제목".to_owned(), false)
+        );
+        assert_eq!(
+            start(section(&text, 0, split, &[split]), 100, false),
+            ("next #다음".to_owned(), false)
+        );
+    }
+
+    #[test]
+    fn post_quotes_and_reply_excerpts_render_before_clipping() {
+        let raw = format!("{}#[42:제목] tail", "a".repeat(SHOWN_CHARS - 2));
+        let post = ShownPost::new(v1::Event {
+            cursor: 7,
+            text: raw.clone(),
+            post: Some(Box::default()),
+            ..v1::Event::default()
+        })
+        .expect("post quote");
+        assert_eq!(post.text, format!("{}#제", "a".repeat(SHOWN_CHARS - 2)));
+        assert!(raw.contains("#[42:제목]"));
+
+        assert_eq!(
+            excerpt("  see\n#[42:A%25%5B%5D%40%23]  now "),
+            "see #A%[]@# now"
+        );
+        assert_eq!(excerpt("#[42:%23%5B7:안쪽%5D]"), "##[7:안쪽]");
+        assert_eq!(
+            excerpt(&format!("{} #[42:제목]", "a".repeat(78))),
+            format!("{} #", "a".repeat(78))
+        );
     }
 
     #[test]

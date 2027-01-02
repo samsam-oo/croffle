@@ -38,7 +38,7 @@ use super::{
 use crate::channels::commands::Operation;
 use crate::channels::registry::{Config, Connection, Secrets};
 use crate::channels::{Channels, Inbox, mocked, policy};
-use crate::text::invisible;
+use crate::text::{chat_links, invisible};
 use crate::{Fault, guard, outbound, risk};
 
 pub use directory::directory;
@@ -956,7 +956,8 @@ fn forum(channel: &Value) -> bool {
 /// its first line with words, or [`UNTITLED`] if there is none or it may
 /// carry a secret, which would outlive the deletion of the message.
 fn subject(text: &str) -> String {
-    let line = text
+    let shown = chat_links::titles(text);
+    let line = shown
         .lines()
         .map(plain)
         .find(|line| !line.is_empty())
@@ -2049,6 +2050,9 @@ pub(super) mod tests {
             ("<@!900>\n\n <@&70> in <#100> <a:wave:12> now", "in now"),
             ("a < b and <b> <@900", "a < b and <b> <@900"),
             ("he\u{200b}llo\u{202e}", "hello"),
+            ("#[42:A%25%5B%5D%40%23] next", "#A%[]@# next"),
+            ("#[42:%23%5B7:안쪽%5D]", "##[7:안쪽]"),
+            ("#[042:literal]", "#[042:literal]"),
             ("", UNTITLED),
             ("<@900> <:ok:12> \u{200b}", UNTITLED),
             ("the password is changed", UNTITLED),
@@ -2062,6 +2066,8 @@ pub(super) mod tests {
             assert_eq!(subject(text), name, "{text}");
         }
         assert_eq!(subject(&"가".repeat(200)), "가".repeat(MAX_TITLE_CHARS));
+        // An explicitly named tool action is not an engine-generated title.
+        assert_eq!(title("#[42:제목]"), "#[42:제목]");
     }
 
     #[tokio::test]

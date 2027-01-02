@@ -13,6 +13,7 @@
 //! messages that still wait for their own turn: those of the same person or
 //! thread, and those that would not get an answer as things are.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,11 +24,12 @@ use sqlx::types::Json;
 use tokio::time::sleep;
 
 use super::{
-    Connection, Incoming, MAX_KEPT, MAX_RECENT_TEXT_BYTES, Rules, Turn, clean, origin, policy,
-    readable, registry,
+    Connection, Incoming, MAX_KEPT, MAX_RECENT_TEXT_BYTES, Rules, Turn, message_excerpt, origin,
+    policy, readable, registry,
 };
-use crate::Fault;
 use crate::channels::commands::NewThread;
+use crate::text::chat_links;
+use crate::{Fault, guard};
 
 /// Between two looks for something new while an answer is written.
 const POLL: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
@@ -157,7 +159,7 @@ impl Source<'_> {
                     you: row.bot == Some(c.config.owner),
                     source: row.source,
                     edited: row.edited,
-                    text: row.text,
+                    text: displayed(row.text),
                 }),
         );
         // Those before the message all have the same time and keep their order.
@@ -176,10 +178,11 @@ impl Source<'_> {
             entries.push(entry);
         }
         entries.reverse();
-        let edited = sqlx::query_scalar(EDITED)
+        let edited: Option<String> = sqlx::query_scalar(EDITED)
             .bind(self.turn.stored)
             .fetch_optional(pool)
             .await?;
+        let edited = edited.map(displayed);
         Ok(Context { entries, edited })
     }
 
@@ -228,12 +231,30 @@ impl Source<'_> {
                 you: false,
                 source: origin(&other).map(str::to_owned),
                 edited: false,
-                text: clean(&other.text, MAX_RECENT_TEXT_BYTES),
+                text: message_excerpt(&other.text, MAX_RECENT_TEXT_BYTES),
                 id: other.id,
                 from: other.sender,
             });
         }
         Ok(entries)
+    }
+}
+
+/// A kept source may have been cut at ingest; shorter literal incomplete
+/// forms are not cut previews and stay as written.
+fn displayed(mut text: String) -> String {
+    let shown = if text.len() + 3 >= MAX_RECENT_TEXT_BYTES {
+        chat_links::prefix(&text)
+    } else {
+        chat_links::titles(&text)
+    };
+    match shown {
+        Cow::Borrowed(shown) => {
+            let len = shown.len();
+            text.truncate(len);
+            text
+        }
+        Cow::Owned(shown) => guard::withhold(shown),
     }
 }
 
