@@ -44,9 +44,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   listing and cancellation. Sign-in links belong to one account; all managers
   share invitations. **Pair another device** and **Invite member** ask for the
   expiry and reuse first. Devices and Members list their usable links, and
-  Settings → Connections → Issued links has both kinds. Disconnect revokes the active device and its links, not
-  other devices' links. [RPC](docs/rpc.md#active-account-links), migration
-  `0223` on the existing tables. Back up first.
+  Settings → Connections → Issued links has both kinds. Disconnect revokes the
+  active device and its links, not other devices' links.
+  [RPC](docs/rpc.md#active-account-links), migration `0223` on the existing
+  tables. Back up first.
 
 - **Explicit chat references and form mentions** (owner direction, items
   28/28b; details drafted in proposed
@@ -68,12 +69,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   chats by title in messages and question cards, and a message shows a chosen
   one as a link (proposed
   [0444](docs/adr/0444-choose-chats-with-a-number-sign.md)). No migration or
-  real-model verification here. See [exact grammar and picker RPC](docs/rpc.md#explicit-chat-mentions),
-
-  excerpt/title persistence in answer summaries. Engine-generated previews
-  show `#제목` from the once-decoded selected label, without a title lookup or
-  new field; stored messages retain the original token. No picker/UI, migration
-  or real-model verification here. See [exact grammar and picker RPC](docs/rpc.md#explicit-chat-mentions),
+  real-model verification here. Alerts, previews and search results made by the
+  engine show `#제목` from the selected label, without a title lookup or new
+  field; stored messages retain the original token. See
+  [exact grammar and picker RPC](docs/rpc.md#explicit-chat-mentions),
   [model contract](docs/documents.md#explicit-chat-references) and
   [disclosure limits](docs/security.md#explicit-chat-mentions).
 
