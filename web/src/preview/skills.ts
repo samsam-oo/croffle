@@ -365,8 +365,6 @@ export function skills(body: BodyInit | null | undefined): unknown {
       .filter(
         (skill) =>
           (request.include_private === true || skill.shared) &&
-          (request.visibility === undefined ||
-            skill.visibility === request.visibility) &&
           (request.bot_id === undefined || reaches(skill, request.bot_id)) &&
           (q === "" ||
             [skill.title, skill.summary, skill.content].some((part) =>

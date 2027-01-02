@@ -261,7 +261,6 @@ export function SkillsPage({
   const filtered =
     (filters.query ?? "").trim() !== "" ||
     filters.enabled !== undefined ||
-    filters.visibility !== undefined ||
     filters.botId !== undefined;
   return (
     <SettingsPage

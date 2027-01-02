@@ -125,7 +125,6 @@ function pageOf<T>(
 export interface SkillFilters {
   readonly query?: string;
   readonly enabled?: boolean | undefined;
-  readonly visibility?: SkillVisibility | undefined;
   /** Only those that this bot can use. */
   readonly botId?: number | undefined;
   /** By title unless the last changed come first. */
@@ -143,7 +142,7 @@ export async function listSkills(
   key: string,
   offset: number,
   limit: number,
-  { query = "", enabled, visibility, botId, sort }: SkillFilters = {},
+  { query = "", enabled, botId, sort }: SkillFilters = {},
 ): Promise<SkillPage> {
   const q = query.trim();
   if (!/^.{0,256}$/su.test(q) || /\p{Cc}/u.test(q)) throw invalid();
@@ -152,7 +151,6 @@ export async function listSkills(
     include_private: true,
     ...(q === "" ? {} : { q }),
     ...(enabled === undefined ? {} : { enabled }),
-    ...(visibility === undefined ? {} : { visibility }),
     ...(botId === undefined ? {} : { bot_id: botId }),
     ...(sort === undefined ? {} : { sort }),
     offset,

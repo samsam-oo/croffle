@@ -5,16 +5,15 @@ import { formatNumber, t } from "../../i18n";
 import { Button, cn, Input, SettingsSelect } from "../../ui";
 import type { Bot } from "../connection";
 import { botLabels } from "../labels";
-import type { SkillFilters, SkillPage, SkillVisibility } from "./api";
+import type { SkillFilters, SkillPage } from "./api";
 
 /** What the list shows first: everything, the last changed on top. */
 export const NO_FILTERS: SkillFilters = { query: "", sort: "updated" };
 
 const STATES = [undefined, true, false] as const;
-const SCOPES: readonly SkillVisibility[] = ["owner", "selected", "all"];
 const ANY = "any";
 
-/** Search, filters and order; without room, the last two behind a button. */
+/** Search, filters and order; without room, the order behind a button. */
 export function SkillFilterBar({
   filters,
   counts,
@@ -34,7 +33,7 @@ export function SkillFilterBar({
 }) {
   const id = useId();
   const [open, setOpen] = useState(false);
-  const { query = "", enabled, visibility, botId, sort } = filters;
+  const { query = "", enabled, botId, sort } = filters;
   const states = STATES.map((state) => {
     const label = t(
       state === undefined
@@ -57,25 +56,6 @@ export function SkillFilterBar({
         count === undefined ? label : [label, formatNumber(count)].join(" "),
     };
   });
-  const scope = (
-    <SettingsSelect
-      aria-label={t("skills.filter.scope")}
-      value={visibility ?? ANY}
-      disabled={locked}
-      options={[
-        { value: ANY, label: t("skills.filter.scope.any") },
-        { value: "owner", label: t("skills.filter.scope.one") },
-        { value: "selected", label: t("skills.selectedBots") },
-        { value: "all", label: t("skills.allBots") },
-      ]}
-      onValueChange={(value) => {
-        onChange({
-          ...filters,
-          visibility: SCOPES.find((known) => known === value),
-        });
-      }}
-    />
-  );
   const order = (
     <SettingsSelect
       aria-label={t("skills.sort")}
@@ -177,7 +157,6 @@ export function SkillFilterBar({
             });
           }}
         />
-        {wide ? scope : null}
         <span className="ml-auto flex shrink-0">
           {wide ? (
             order
@@ -185,14 +164,11 @@ export function SkillFilterBar({
             <Button
               variant="ghost"
               size="icon"
-              aria-label={t("skills.filter.more")}
-              title={t("skills.filter.more")}
+              aria-label={t("skills.sort")}
+              title={t("skills.sort")}
               aria-expanded={open}
               aria-controls={open ? id : undefined}
-              className={cn(
-                (open || visibility !== undefined) &&
-                  "bg-secondary text-foreground",
-              )}
+              className={cn(open && "bg-secondary text-foreground")}
               onClick={() => {
                 setOpen(!open);
               }}
@@ -204,7 +180,6 @@ export function SkillFilterBar({
       </div>
       {!wide && open ? (
         <div id={id} className="flex min-w-0 flex-wrap items-center gap-2">
-          {scope}
           {order}
         </div>
       ) : null}

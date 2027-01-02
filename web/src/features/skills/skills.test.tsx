@@ -121,8 +121,6 @@ function answer(body: Fields): Response {
     const matching = engine.skills.filter(
       (kept) =>
         ((body.include_private ?? false) || kept.shared) &&
-        (body.visibility === undefined ||
-          kept.visibility === body.visibility) &&
         (typeof body.bot_id !== "number" || usable(kept, body.bot_id)) &&
         [
           kept.title,
@@ -598,21 +596,16 @@ describe("the skills in Settings", () => {
     );
     await pickOption(
       user,
-      screen.getByRole("combobox", { name: "Scope" }),
-      "All bots",
-    );
-    await pickOption(
-      user,
       screen.getByRole("combobox", { name: "Sort" }),
       "Title",
     );
+    await user.click(await button("Enabled 0"));
     expect(await screen.findByText("No matching skills.")).toBeVisible();
     await waitFor(() => {
       expect(engine.lists.at(-1)).toEqual({
         op: "list",
         include_private: true,
-        enabled: false,
-        visibility: "all",
+        enabled: true,
         bot_id: 2,
         sort: "title",
         offset: 0,

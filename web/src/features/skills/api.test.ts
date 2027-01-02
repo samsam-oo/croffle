@@ -63,7 +63,6 @@ describe("skill management data", () => {
     const sent = serve({ total: 0, enabled: 4, disabled: 0, items: [] });
     await listSkills(KEY, 50, 50, {
       enabled: false,
-      visibility: "selected",
       botId: 2,
       sort: "updated",
     });
@@ -72,7 +71,6 @@ describe("skill management data", () => {
         op: "list",
         include_private: true,
         enabled: false,
-        visibility: "selected",
         bot_id: 2,
         sort: "updated",
         offset: 50,

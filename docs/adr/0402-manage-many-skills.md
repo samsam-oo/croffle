@@ -29,6 +29,8 @@ and imports add skills by themselves, so the list keeps growing.
    optional `enabled`, `visibility`, `bot_id` and `sort`. Its answer adds how
    many of the matching skills are on and off, whatever `enabled` asks for.
    Filtering in the app would give wrong counts and pages.
+   The app filters by state and bot and has an order, but no filter for the
+   scope (owner direction, 2027-01-02).
 3. **Bulk actions are one request.** The new `batch` operation turns on, turns
    off, deletes or changes the bots of 1 to 100 skills, each named with the
    version that was seen. The app splits a larger selection.
