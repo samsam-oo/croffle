@@ -159,6 +159,8 @@ async fn node_update_admin_sees_a_foreground_node_but_cannot_force_it_to_install
     assert_eq!(status["version"], "1.0.5");
     assert_eq!(status["busy"], true);
     assert_eq!(status["can_update"], false);
+    // It was looked up, which no release answers here.
+    assert_eq!(status["release_error"], "release_unavailable");
     assert!(
         status["manual_command"]
             .as_str()
