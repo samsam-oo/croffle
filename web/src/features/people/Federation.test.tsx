@@ -7,6 +7,7 @@ import { searchRecipients } from "../chat/recipientSearch";
 import { friendRecipients } from "../chat/recipients";
 import type { Engine } from "../connection";
 import { AccountForm } from "./AccountForms";
+import { accountLink } from "../../test/links";
 import { accounts, contacts, load, roster } from "./api";
 import { ExpandPicker } from "./ExpandPicker";
 import { PeoplePane, PrivateRequests, usePeople } from "./People";
@@ -84,7 +85,9 @@ function openFriends({
       const action: unknown = JSON.parse(init.body);
       writes.push([path, action]);
       return Promise.resolve(
-        Response.json(path === "/api/accounts" ? { token } : {}),
+        Response.json(
+          path === "/api/accounts" ? { token, link: accountLink() } : {},
+        ),
       );
     }
     switch (path) {
@@ -323,9 +326,10 @@ describe("Pair another device", () => {
       await screen.findByRole("button", { name: "Edit profile" }),
     );
     expect(screen.queryByRole("img", code)).toBeNull();
-    await user.click(
-      screen.getByRole("button", { name: "Pair another device" }),
-    );
+    const opener = screen.getByRole("button", { name: "Pair another device" });
+    await user.click(opener);
+    expect(writes).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Create link" }));
 
     const qr = await screen.findByRole("img", code);
     expect(qr).toBeVisible();
@@ -340,14 +344,14 @@ describe("Pair another device", () => {
     expect(
       JSON.stringify([window.history.state, localStorage, sessionStorage]),
     ).not.toContain(token);
-    expect(writes).toEqual([["/api/accounts", { op: "pair" }]]);
+    expect(writes).toEqual([
+      ["/api/accounts", { op: "pair", expiry: "5m", reusable: false }],
+    ]);
 
     await user.click(screen.getByRole("button", { name: "Done" }));
     expect(qr).not.toBeInTheDocument();
     expect(field).not.toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Pair another device" }),
-    ).toBeEnabled();
+    expect(opener).toHaveFocus();
   });
 
   it("removes the QR and manual link together after five minutes", async () => {
@@ -361,6 +365,10 @@ describe("Pair another device", () => {
         fireEvent.click(
           screen.getByRole("button", { name: "Pair another device" }),
         );
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Create link" }));
         await vi.advanceTimersByTimeAsync(0);
       });
       await act(() => vi.advanceTimersByTimeAsync(5 * 60_000 - 1));
@@ -385,6 +393,7 @@ describe("Pair another device", () => {
     await user.click(
       screen.getByRole("button", { name: "Pair another device" }),
     );
+    await user.click(screen.getByRole("button", { name: "Create link" }));
     expect(await screen.findByRole("alert")).toBeVisible();
     expect(screen.queryByRole("img", code)).toBeNull();
     expect(screen.queryByRole("textbox", { name: "Pairing link" })).toBeNull();

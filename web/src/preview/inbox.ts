@@ -1,6 +1,7 @@
 import type { AskRequest } from "../features/chat/asking/types";
 import type { Bot, ChatEvent, ChatRoom } from "../features/connection";
 import type { Item, Sender } from "../features/inbox/api";
+import { accountLinks } from "./links";
 import { answerFriendCard, changeRoom, friendCards, roomHeads } from "./rooms";
 
 /**
@@ -368,9 +369,15 @@ export function inbox(
     case "GET /api/accounts":
       return {
         me: { ...user(ME, "Alex", "alex"), role: "owner", suspended: false },
-        members: [],
-        can_invite: false,
+        members: [
+          { ...user(NOOR, "Noor", "noor"), role: "admin", suspended: false },
+        ],
+        can_invite: true,
       };
+    case "GET /api/links":
+      return accountLinks("list", ME, NOOR, sent);
+    case "POST /api/accounts":
+      return accountLinks("change", ME, NOOR, sent);
     case "GET /api/social":
       return {
         contacts: [

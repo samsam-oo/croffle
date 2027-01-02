@@ -21,6 +21,7 @@ import type {
   Action,
   Attached,
   Contact,
+  IssuedLink,
   Local,
   Member,
   Message,
@@ -45,6 +46,7 @@ import {
   roomBots,
 } from "./types";
 import { qualified, validUsername } from "./address";
+import type { AccountLink } from "./links";
 
 const READ_MS = 15_000;
 const MAX_ROOMS = 96; // 32 local, 32 independent, plus the newest 32 closed.
@@ -735,17 +737,41 @@ export async function roster(key: string, local: Local): Promise<Seat[]> {
   return seats;
 }
 
+function accountLink(value: Json): AccountLink {
+  const fields = record(value);
+  const kind = fields["kind"];
+  if (kind !== "device" && kind !== "invite") throw invalid();
+  return {
+    id: identifier(fields["id"]),
+    kind,
+    issued_by: identifier(fields["issued_by"]),
+    created_at_ms: sentAt(fields["created_at_ms"] ?? null),
+    expires_at_ms:
+      fields["expires_at_ms"] === null
+        ? null
+        : sentAt(fields["expires_at_ms"] ?? null),
+    reusable: flag(fields["reusable"]),
+    use_count: count(fields["use_count"]),
+  };
+}
+
+/** The links that can still be used, newest first. */
+export async function links(key: string): Promise<AccountLink[]> {
+  const reply = record(await request(RpcMethod.LINKS_LIST, key));
+  return list(reply["links"] ?? null).map(accountLink);
+}
+
 export async function changeAccount(
   key: string,
   action: AccountAction,
-): Promise<{ token?: string }> {
+): Promise<Partial<IssuedLink>> {
   const reply = record(
     await request(RpcMethod.ACCOUNTS_CHANGE, key, action, undefined, 125_000),
   );
   if (action.op !== "invite" && action.op !== "pair") return {};
   const token = text(reply["token"]);
   if (!/^[a-f0-9]{64}$/.test(token)) throw invalid();
-  return { token };
+  return { token, link: accountLink(reply["link"] ?? null) };
 }
 
 export function changeContacts(

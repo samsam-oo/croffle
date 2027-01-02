@@ -10,6 +10,7 @@ import {
   Globe,
   Keyboard,
   KeyRound,
+  Link2,
   MessagesSquare,
   Monitor,
   MonitorSmartphone,
@@ -118,6 +119,7 @@ import { FEDERATION_ID, FederationPage } from "./FederationPage";
 import { GeneralPage } from "./GeneralPage";
 import { HIDDEN_BY_DEFAULT_ID, HIDDEN_ID, HiddenPage } from "./HiddenPage";
 import { INTEGRATIONS_TARGET, IntegrationsPage } from "./IntegrationsPage";
+import { LINKS_ID, LinksPage } from "./Links";
 import { MCP_TARGET, McpPage } from "./McpPage";
 import { MEMBERS_ID, MembersPage } from "./MembersPage";
 import {
@@ -411,6 +413,20 @@ const PAGE_DEFINITIONS: readonly {
     ],
   },
   {
+    id: LINKS_ID,
+    title: "settings.page.links",
+    group: "settings.group.connections",
+    icon: Link2,
+    items: [
+      {
+        id: LINKS_ID,
+        title: "settings.page.links",
+        keywords:
+          "pairing sign in login device invitation link usable active reusable expiry cancel 링크 초대 로그인 기기 연결 만료 재사용 취소",
+      },
+    ],
+  },
+  {
     id: CHANNELS_ID,
     title: "settings.page.channels",
     group: "settings.group.connections",
@@ -502,6 +518,7 @@ const PAGE_ORDER: readonly string[] = [
   "integrations",
   NODES_ID,
   "devices",
+  LINKS_ID,
   CHANNELS_ID,
   "vault",
   SERVER_ID,
@@ -1266,6 +1283,7 @@ export function SettingsDialog({
           />
         );
       case "devices":
+      case LINKS_ID:
       case MEMBERS_ID:
       case FEDERATION_ID:
         // A phone may keep the last page mounted behind its list. Discard
@@ -1277,9 +1295,20 @@ export function SettingsDialog({
               key={
                 people?.accounts.me.suspended ? null : people?.accounts.me.id
               }
+              engineKey={engineKey}
               api={people}
               online={online}
               deviceProps={deviceProps}
+            />
+          );
+        }
+        if (id === LINKS_ID) {
+          return (
+            <LinksPage
+              key={engineKey}
+              engineKey={engineKey}
+              online={online}
+              accounts={people?.accounts}
             />
           );
         }
@@ -1295,7 +1324,12 @@ export function SettingsDialog({
         }
         if (!admin) return null;
         return id === MEMBERS_ID ? (
-          <MembersPage api={people} notice={peopleNotice} />
+          <MembersPage
+            engineKey={engineKey}
+            api={people}
+            online={online}
+            notice={peopleNotice}
+          />
         ) : (
           <FederationPage key={engineKey} engineKey={engineKey} />
         );

@@ -1,19 +1,11 @@
 import { Camera, Smartphone, UserRoundCog } from "lucide-react";
-import {
-  useEffect,
-  useEffectEvent,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  type RefObject,
-} from "react";
-import { renderSVG } from "uqr";
+import { useId, useRef, useState } from "react";
 
-import { t, tx } from "../../i18n";
-import { Button, Checkbox, CopyButton, Input } from "../../ui";
+import { t } from "../../i18n";
+import { Button, Checkbox, DialogExit, Input } from "../../ui";
 import { pairingToken } from "../connection/protocol";
 import { validUsername } from "./address";
+import { PairingDialog } from "./PairingDialog";
 import { ProfileAvatar } from "./ProfileAvatar";
 import { bytes, type PeopleApi } from "./types";
 
@@ -52,168 +44,6 @@ async function cropPhoto(file: File): Promise<string> {
   } finally {
     picture.close();
   }
-}
-
-function DevicePairingCode({ url }: { readonly url: string }) {
-  const qr = useMemo(() => {
-    // Keep module edges sharp even when the image fits a fractional width.
-    const svg = renderSVG(url, { border: 4, ecc: "M", pixelSize: 1 }).replace(
-      "<svg ",
-      '<svg shape-rendering="crispEdges" ',
-    );
-    return `data:image/svg+xml,${encodeURIComponent(svg)}`;
-  }, [url]);
-  return (
-    <>
-      <p>
-        {tx("people.pair.scan", {
-          button: <strong>{t("people.pair.scan.button")}</strong>,
-        })}
-      </p>
-      <img
-        src={qr}
-        alt={t("people.pair.qr")}
-        draggable={false}
-        className="aspect-square w-2/3 self-center rounded-xl"
-      />
-    </>
-  );
-}
-
-/** What copies a one-use link, for beside or below its `PairingDetails`. */
-export function usePairingCopy(token: string | null) {
-  const field = useRef<HTMLInputElement>(null);
-  return {
-    field,
-    button: token !== null && (
-      <CopyButton
-        text={pairingUrl(token)}
-        failed={t("people.pair.copyFailed")}
-        onRefused={() => {
-          field.current?.select();
-        }}
-      >
-        {t("people.pair.copy")}
-      </CopyButton>
-    ),
-  };
-}
-
-function pairingUrl(token: string): string {
-  return `${window.location.origin}/#pair=${token}`;
-}
-
-/** Keep the one-use credential only on this page. Never pair the issuer. */
-export function PairingDetails({
-  token,
-  username,
-  field,
-  expire,
-}: {
-  readonly token: string | null;
-  /** Whose device it pairs; null for an invitation. */
-  readonly username: string | null;
-  readonly field: RefObject<HTMLInputElement | null>;
-  readonly expire: () => void;
-}) {
-  const invitation = username === null;
-  const onExpire = useEffectEvent(expire);
-  useEffect(() => {
-    if (token === null) return;
-    const timer = window.setTimeout(() => {
-      onExpire();
-    }, 5 * 60_000);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [token]);
-  const heading = useRef<HTMLHeadingElement>(null);
-  const limits = useRef<HTMLParagraphElement>(null);
-  useEffect(() => {
-    (heading.current ?? limits.current)?.focus();
-  }, []);
-  const url = token === null ? "" : pairingUrl(token);
-  return (
-    <>
-      {!invitation && (
-        <h3
-          ref={heading}
-          tabIndex={-1}
-          className="
-            text-lg font-semibold
-            focus:outline-none
-          "
-        >
-          {t("people.pair.for", { username })}
-        </h3>
-      )}
-      {token === null ? (
-        <p role="status">{t("people.pair.expired")}</p>
-      ) : (
-        <>
-          {invitation ? null : <DevicePairingCode url={url} />}
-          <p
-            ref={limits}
-            tabIndex={-1}
-            className="
-              text-sm text-muted-foreground
-              focus:outline-none
-            "
-          >
-            {t("people.pair.limits")}
-          </p>
-          <Input
-            ref={field}
-            aria-label={t(
-              invitation ? "people.pair.invitation" : "people.pair.link",
-            )}
-            readOnly
-            value={url}
-            autoComplete="off"
-            spellCheck={false}
-            onFocus={(event) => {
-              event.currentTarget.select();
-            }}
-          />
-        </>
-      )}
-    </>
-  );
-}
-
-function PairingLink({
-  token,
-  username,
-  expire,
-  close,
-}: {
-  readonly token: string | null;
-  readonly username: string;
-  readonly expire: () => void;
-  readonly close: () => void;
-}) {
-  const { field, button } = usePairingCopy(token);
-  return (
-    <div
-      className="
-        mx-auto flex w-full pairing-width flex-col items-start gap-3
-        wrap-anywhere
-      "
-    >
-      <PairingDetails
-        token={token}
-        username={username}
-        field={field}
-        expire={expire}
-      />
-      <div className="flex flex-wrap gap-2">
-        {button}
-        <Button variant="secondary" onClick={close}>
-          {t("people.pair.done")}
-        </Button>
-      </div>
-    </div>
-  );
 }
 
 function SwitchAccount({
@@ -295,10 +125,8 @@ export function AccountForm({ domain, api, onPair, done }: FormProps) {
     setPhoto(null);
   }
   const [photo, setPhoto] = useState<"loading" | "invalid" | null>(null);
-  const [link, setLink] = useState<{
-    token: string | null;
-    username: string;
-  } | null>(null);
+  const pairButton = useRef<HTMLButtonElement>(null);
+  const [pairing, setPairing] = useState(false);
   const [switching, setSwitching] = useState(false);
   const username = handle.trim().replace(/^@/, "").toLowerCase();
   const valid = validUsername(username);
@@ -325,13 +153,8 @@ export function AccountForm({ domain, api, onPair, done }: FormProps) {
     !valid ||
     unchanged;
 
-  async function submit(pair = false) {
+  async function submit() {
     try {
-      if (pair) {
-        const { token } = await api.account({ op: "pair" });
-        if (token !== undefined) setLink({ token, username: me.username });
-        return;
-      }
       await api.account({
         op: "update",
         name: name.trim(),
@@ -345,18 +168,6 @@ export function AccountForm({ domain, api, onPair, done }: FormProps) {
     }
   }
 
-  if (link !== null)
-    return (
-      <PairingLink
-        {...link}
-        expire={() => {
-          setLink({ username: link.username, token: null });
-        }}
-        close={() => {
-          setLink(null);
-        }}
-      />
-    );
   if (switching)
     return (
       <>
@@ -527,10 +338,12 @@ export function AccountForm({ domain, api, onPair, done }: FormProps) {
       </form>
       <div className="mt-4 flex flex-wrap gap-2">
         <Button
+          ref={pairButton}
           variant="secondary"
+          aria-haspopup="dialog"
           disabled={busy}
           onClick={() => {
-            void submit(true);
+            setPairing(true);
           }}
         >
           <Smartphone aria-hidden="true" className="size-4" />{" "}
@@ -547,6 +360,18 @@ export function AccountForm({ domain, api, onPair, done }: FormProps) {
           {t("people.switch")}
         </Button>
       </div>
+      <DialogExit>
+        {pairing ? (
+          <PairingDialog
+            api={api}
+            op="pair"
+            returnFocus={pairButton}
+            onClose={() => {
+              setPairing(false);
+            }}
+          />
+        ) : null}
+      </DialogExit>
     </>
   );
 }

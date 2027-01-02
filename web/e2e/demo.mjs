@@ -3126,6 +3126,7 @@ const SETTINGS_SECTIONS = [
   "Integrations",
   "Nodes",
   "Devices",
+  "Issued links",
   "Channels",
   "Vault",
   "Members",
@@ -4682,7 +4683,8 @@ async function assertCompactSteps(bot, count, stage) {
  * Escape and Cancel close into the list, which Back then leaves), and the
  * paired devices with this one are shown, nothing revocable until this
  * device's details are opened with Enter, showing the full dates it last
- * connected and paired and its whole address, and closed again; Members
+ * connected and paired and its whole address, and closed again; no link is
+ * left to use; Members
  * offers an invitation to the owner; Notifications
  * offers alerts in this tab; Helper model is on Automatic, offering the
  * signed-in accounts of `steps` and no model; and Archived chats is empty.
@@ -5004,6 +5006,10 @@ async function checkSettings(
   await fits(`${label}: Devices (open)`);
   await page.keyboard.press("Enter");
   await gone(mine.getByRole("button", { name: /^Revoke/ }));
+
+  const links = await settings.show("Issued links");
+  await visible(links.getByText("No usable links.", { exact: true }));
+  await fits(`${label}: Issued links`);
 
   const members = await settings.show("Members");
   await visible(
