@@ -575,14 +575,14 @@ describe("links to other details", () => {
     {
       root: "nodes",
       detail: "8",
-      opener: "Details",
-      shown: { role: "dialog", name: "Details · studio.local" },
+      opener: /^studio\.local/u,
+      shown: { role: "region", name: "studio.local" },
     },
     {
-      root: "nodes",
-      detail: "8/scopes",
-      opener: "Edit access",
-      shown: { role: "dialog", name: "Edit access · studio.local" },
+      root: "devices",
+      detail: "8",
+      opener: /^studio\.local/u,
+      shown: { role: "region", name: "studio.local" },
     },
     {
       root: "devices",
@@ -630,13 +630,6 @@ describe("links to other details", () => {
       const { role, ...options } = shown;
       const user = userEvent.setup();
       const page = openAt(`/settings/${root}`);
-      if (root === "nodes") {
-        await user.click(
-          within(
-            await screen.findByRole("group", { name: "studio.local" }),
-          ).getByRole("button", { expanded: false }),
-        );
-      }
       const button = await screen.findByRole("button", { name: opener });
       await waitFor(() => {
         expect(button).toBeEnabled();
@@ -695,17 +688,17 @@ describe("links to other details", () => {
     const phone = await screen.findByRole("button", {
       name: /^Safari on iPhone/u,
     });
-    const node = screen.getByRole("button", { name: /^studio\.local/u });
+    const own = screen.getByRole("button", { name: /^Chrome on macOS/u });
     expect(phone).toHaveAttribute("aria-expanded", "true");
 
-    await user.click(node);
-    expect(address()).toBe("/settings/devices/8");
-    expect(node).toHaveAttribute("aria-expanded", "true");
+    await user.click(own);
+    expect(address()).toBe("/settings/devices/7");
+    expect(own).toHaveAttribute("aria-expanded", "true");
     expect(phone).toHaveAttribute("aria-expanded", "false");
     await travel(-1);
     expect(address()).toBe("/settings/devices/9");
     expect(phone).toHaveAttribute("aria-expanded", "true");
-    expect(node).toHaveAttribute("aria-expanded", "false");
+    expect(own).toHaveAttribute("aria-expanded", "false");
   });
 });
 
@@ -719,8 +712,7 @@ describe.each(["desktop", "phone"])("a device and its node on a %s", (kind) => {
       await screen.findByRole("button", { name: "Open node studio.local" }),
     );
     expect(address()).toBe("/settings/nodes/8");
-    const title = "Details · studio.local";
-    const node = await screen.findByRole("dialog", { name: title });
+    const node = await findPage("studio.local");
     await waitFor(() => {
       expect(node).toContainElement(document.activeElement as HTMLElement);
     });
@@ -748,10 +740,9 @@ describe.each(["desktop", "phone"])("a device and its node on a %s", (kind) => {
     }
     expect(address()).toBe("/settings/nodes/8");
     expect(
-      within(await screen.findByRole("dialog", { name: title })).getByRole(
-        "button",
-        { name: "Open device Chrome on macOS" },
-      ),
+      within(await findPage("studio.local")).getByRole("button", {
+        name: "Open device Chrome on macOS",
+      }),
     ).toBeVisible();
     expect(engine.changes).toEqual([]);
   });
@@ -820,36 +811,20 @@ it("reopens local access and closes only its editor on Escape", async () => {
   expect(run).not.toHaveBeenCalled();
 });
 
-describe.each(["desktop", "phone"])("a node's dialogs on a %s", (kind) => {
+describe.each(["desktop", "phone"])("a node's page on a %s", (kind) => {
   const list = "/settings/nodes";
-  const details = {
-    opener: "Details",
-    title: "Details · studio.local",
-    link: `${list}/8`,
-  };
-  const access = {
-    opener: "Edit access",
-    title: "Edit access · studio.local",
-    link: `${list}/8/scopes`,
-  };
-  type Surface = typeof details;
+  const name = "studio.local";
 
-  function expectNoDialog({ title }: Surface) {
-    expect(
-      screen.queryByRole("dialog", { name: title }),
-    ).not.toBeInTheDocument();
-  }
-
-  /** Waits until the dialog alone has closed, back to its button in the list. */
-  async function expectList(surface: Surface) {
+  /** Waits until the page alone has closed, back to its row in the list. */
+  async function expectList() {
     await waitFor(() => {
-      expectNoDialog(surface);
+      expect(queryPage(name)).toBeNull();
       expect(address()).toBe(list);
     });
     expect(screen.getByRole("region", { name: "Settings" })).toBeVisible();
     await waitFor(() => {
       expect(
-        screen.getByRole("button", { name: surface.opener }),
+        screen.getByRole("button", { name: /^studio\.local/u }),
       ).toHaveFocus();
     });
   }
@@ -858,16 +833,9 @@ describe.each(["desktop", "phone"])("a node's dialogs on a %s", (kind) => {
     if (kind === "phone") stubPhone();
   });
 
-  it.each([
-    { ...details, how: "Escape" },
-    { ...details, how: "Close" },
-    { ...access, how: "Escape" },
-    { ...access, how: "Close" },
-    // The sheet of a phone has Close alone.
-    ...(kind === "phone" ? [] : [{ ...access, how: "Cancel" }]),
-  ])(
-    "closes $opener with $how into the list, and Back leaves the list",
-    async ({ how, ...surface }) => {
+  it.each(["Escape", "its way back"])(
+    "closes with %s into the list, and Back leaves the list",
+    async (how) => {
       const user = userEvent.setup();
       window.history.replaceState(null, "", "/chats/20");
       window.history.pushState(null, "", "/chats/21");
@@ -875,83 +843,65 @@ describe.each(["desktop", "phone"])("a node's dialogs on a %s", (kind) => {
       await user.click(screen.getByRole("button", { name: "Settings" }));
       await user.click(await screen.findByRole("button", { name: "Nodes" }));
       await user.click(
-        within(
-          await screen.findByRole("group", { name: "studio.local" }),
-        ).getByRole("button", { expanded: false }),
+        await screen.findByRole("button", { name: /^studio\.local/u }),
       );
-      await user.click(screen.getByRole("button", { name: surface.opener }));
-      const dialog = await screen.findByRole("dialog", { name: surface.title });
-      expect(address()).toBe(surface.link);
+      await findPage(name);
+      expect(address()).toBe(`${list}/8`);
 
       if (how === "Escape") await user.keyboard("{Escape}");
-      else await user.click(within(dialog).getByRole("button", { name: how }));
-      await expectList(surface);
+      else await user.click(pageBack());
+      await expectList();
 
-      // Nothing the dialog added is left behind the list.
+      // Nothing the page added is left behind the list.
       await travel(-1);
       expect(address()).toBe(kind === "phone" ? "/settings" : "/chats/20");
-      expectNoDialog(surface);
+      expect(queryPage(name)).toBeNull();
       await travel(1);
       expect(address()).toBe(kind === "phone" ? list : "/chats/21");
-      expectNoDialog(surface);
+      expect(queryPage(name)).toBeNull();
       expect(engine.changes).toEqual([]);
     },
   );
 
-  it.each([details, access])(
-    "closes a direct link to $opener into the list, not off the page",
-    async (surface) => {
+  it.each([`${list}/8`, `${list}/8/scopes`])(
+    "closes a direct link to %s into the list, not off the page",
+    async (link) => {
       const user = userEvent.setup();
       window.history.replaceState(null, "", "/chats/21");
-      window.history.pushState(null, "", surface.link);
+      window.history.pushState(null, "", link);
       render(<Harness />);
-      await screen.findByRole("dialog", { name: surface.title });
+      await findPage(name);
       await user.keyboard("{Escape}");
-      await expectList(surface);
+      await expectList();
 
       // The list took the link's place.
       await travel(-1);
       expect(address()).toBe("/chats/21");
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(queryPage(name)).toBeNull();
       await travel(1);
       expect(address()).toBe(kind === "phone" ? list : "/");
-      expectNoDialog(details);
-      expectNoDialog(access);
+      expect(queryPage(name)).toBeNull();
     },
   );
 
-  it("closes one layer with each Escape: the name, Revoke, then Details", async () => {
+  it("gives the first Escape to the name, and asks before a choice is lost elsewhere", async () => {
     const user = userEvent.setup();
-    openAt(list);
-    await user.click(
-      within(
-        await screen.findByRole("group", { name: "studio.local" }),
-      ).getByRole("button", { expanded: false }),
-    );
-    await user.click(await screen.findByRole("button", { name: "Details" }));
-    const dialog = await screen.findByRole("dialog", { name: details.title });
-
-    const name = within(dialog).getByRole("textbox", { name: "Node name" });
-    await user.type(name, "Studio");
+    openAt(`${list}/8`);
+    const page = within(await findPage(name));
+    await user.click(page.getByRole("button", { name: "Rename" }));
+    await user.type(page.getByRole("textbox", { name: "Node name" }), "Studio");
     await user.keyboard("{Escape}");
-    expect(name).toHaveValue("");
-    expect(dialog).toBeVisible();
+    expect(page.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(address()).toBe(`${list}/8`);
 
-    const revoke = within(dialog).getByRole("button", { name: "Revoke" });
-    await user.click(revoke);
-    const confirm = await screen.findByRole("dialog", {
-      name: "Revoke studio.local?",
-    });
-    await user.keyboard("{Escape}");
-    await waitFor(() => {
-      expect(confirm).not.toBeInTheDocument();
-      expect(revoke).toHaveFocus();
-    });
-    expect(dialog).toBeVisible();
-    expect(address()).toBe(details.link);
-
-    await user.keyboard("{Escape}");
-    await expectList(details);
+    await user.click(page.getByRole("switch", { name: "Files" }));
+    const device = { name: "Open device Chrome on macOS" };
+    await user.click(page.getByRole("button", device));
+    await user.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect(address()).toBe(`${list}/8`);
+    await user.click(page.getByRole("button", device));
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    expect(address()).toBe("/settings/devices/7");
     expect(engine.changes).toEqual([]);
   });
 });

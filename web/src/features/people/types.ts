@@ -2,6 +2,7 @@ import type { PlainKey } from "../../i18n";
 import type { Reaction } from "../chat/reactionState";
 import type { ChatFile } from "../connection";
 import { displayLabels } from "../labels";
+import type { AccountLink, LinkKind, LinkOptions } from "./links";
 
 export { byteLength as bytes } from "../chat/text";
 
@@ -65,7 +66,8 @@ export type AccountAction =
       status: string;
       avatar: string;
     }
-  | { op: "invite" | "pair" }
+  | ({ op: "invite" | "pair" } & LinkOptions)
+  | { op: "cancel_link"; kind: LinkKind; id: string }
   | { op: "role"; user: string; role: "admin" | "member" }
   | { op: "transfer"; user: string }
   | { op: "suspend"; user: string; suspended: boolean };
@@ -129,11 +131,17 @@ export function freshChat(
   };
 }
 
+/** What only the reply to making a link has: its secret. */
+export interface IssuedLink {
+  token: string;
+  link: AccountLink;
+}
+
 export interface PeopleApi {
   accounts: Accounts;
   contacts: Contact[];
   busy: boolean;
-  account: (action: AccountAction) => Promise<{ token?: string }>;
+  account: (action: AccountAction) => Promise<Partial<IssuedLink>>;
   roster: (room: string) => Promise<Seat[]>;
   social: (
     action: SocialAction,

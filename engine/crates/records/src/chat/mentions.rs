@@ -1,8 +1,7 @@
 //! Explicit chat links in genuine user text. Labels are snapshots for clients;
 //! only the numeric ID selects a source, whose live permissions are rechecked.
 
-use std::ops::Range;
-
+use croffle_engine_core::text::chat_links;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
@@ -11,7 +10,6 @@ use super::{provenance, tree};
 use crate::{Fault, db::PgPool, events::posts, guard};
 
 const MAX_IDS: usize = 4;
-const MAX_LABEL: usize = 120;
 const MAX_BYTES: usize = 6 * 1024;
 const PAGE_MESSAGES: usize = 8;
 // Read well beyond the displayed prefix before checking credentials. Neither SQL
@@ -26,7 +24,7 @@ const CLOSE: &str = "</croffle-chat-mentions>\n\n";
 /// Markdown headings, issue numbers and bot aliases are not chat links.
 pub fn ids(text: &str) -> Vec<i64> {
     let mut ids = Vec::new();
-    for (_, id) in tokens(text) {
+    for (_, id) in chat_links::tokens(text) {
         if !ids.contains(&id) {
             ids.push(id);
             if ids.len() == MAX_IDS {
@@ -35,59 +33,6 @@ pub fn ids(text: &str) -> Vec<i64> {
         }
     }
     ids
-}
-
-/// Valid token spans, also used to keep bot addressing out of chat labels.
-/// A malformed candidate consumes nothing beyond its opening #.
-pub(super) fn tokens(text: &str) -> impl Iterator<Item = (Range<usize>, i64)> + '_ {
-    let mut offset = 0;
-    std::iter::from_fn(move || {
-        while let Some(found) = text[offset..].find("#[") {
-            let start = offset + found;
-            offset = start + 2;
-            if let Some((length, id)) = token(&text[start..]) {
-                offset = start + length;
-                return Some((start..offset, id));
-            }
-        }
-        None
-    })
-}
-
-fn token(text: &str) -> Option<(usize, i64)> {
-    let rest = text.strip_prefix("#[")?;
-    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-    if digits == 0 || digits > 19 || rest.starts_with('0') {
-        return None;
-    }
-    let id: i64 = rest[..digits].parse().ok()?;
-    let label = rest[digits..].strip_prefix(':')?;
-    let mut chars = label.char_indices();
-    let mut count = 0;
-    let mut nonblank = false;
-    while let Some((at, c)) = chars.next() {
-        if c == ']' {
-            return (count > 0 && nonblank).then_some((2 + digits + 1 + at + 1, id));
-        }
-        count += 1;
-        if count > MAX_LABEL || c.is_control() || matches!(c, '[' | '@' | '#') {
-            return None;
-        }
-        if c == '%' {
-            let (_, first) = chars.next()?;
-            let (_, second) = chars.next()?;
-            if !matches!(
-                (first, second),
-                ('2', '5' | '3') | ('5', 'B' | 'D') | ('4', '0')
-            ) {
-                return None;
-            }
-            nonblank = true;
-        } else {
-            nonblank |= !c.is_whitespace();
-        }
-    }
-    None
 }
 
 // The origin must itself be an ordinary, currently visible private chat. This

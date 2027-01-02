@@ -1,9 +1,8 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import type { Device, Engine } from "../connection";
-import { MESSAGES } from "../connection/client";
+import type { Device } from "../connection";
 import { DevicesList } from "./DevicesList";
 
 const PAIRED = Date.UTC(2026, 11, 1, 9, 30);
@@ -89,14 +88,16 @@ function renderList(
 describe("DevicesList", () => {
   it("lists this device first, then the others in the engine's order", () => {
     renderList([
-      device({ id: 3, kind: "node" }),
+      device({ id: 3 }),
+      // The nodes have a list of their own.
+      device({ id: 5, kind: "node", name: "Studio" }),
       device({ id: 4, client: "Firefox on Linux" }),
       device({ id: 7, client: "Chrome on macOS" }),
     ]);
 
     const listed = rows("Paired devices", 3);
     const mine = nth(listed, 0);
-    const node = nth(listed, 1);
+    const unnamed = nth(listed, 1);
     const other = nth(listed, 2);
     expect(header(mine, "Chrome on macOS")).toHaveAccessibleName(
       /^Chrome on macOS\b.*This device/,
@@ -104,11 +105,10 @@ describe("DevicesList", () => {
     expect(within(mine).getByText("Chrome on macOS")).toBeVisible();
     expect(within(mine).getByText("This device")).toBeVisible();
 
-    // A node with neither a name nor a host name.
-    expect(header(node, "Unnamed node")).toHaveAccessibleName(
-      /^Unnamed node No connection recorded$/,
+    expect(header(unnamed, "Unnamed device")).toHaveAccessibleName(
+      /^Unnamed device No connection recorded$/,
     );
-    expect(within(node).getByText("Unnamed node")).toBeVisible();
+    expect(screen.queryByText("Studio")).not.toBeInTheDocument();
 
     expect(header(other, "Firefox on Linux")).not.toHaveAccessibleName(
       /This device/,
@@ -139,7 +139,7 @@ describe("DevicesList", () => {
           client: "Chrome on macOS",
           paired_at: PAIRED + 86_400_000,
         }),
-        device({ id: 4103, kind: "node" }),
+        device({ id: 4103 }),
       ],
       { currentId: 4102 },
     );
@@ -217,12 +217,16 @@ describe("DevicesList", () => {
         last_ip: "192.0.2.7",
         last_connected_at: CONNECTED,
       }),
-      device({ id: 8, kind: "node", last_ip: "198.51.100.8" }),
+      device({
+        id: 8,
+        client: "Firefox on Linux",
+        last_ip: "198.51.100.8",
+      }),
       device({ id: 9 }),
     ]);
     const listed = rows("Paired devices", 3);
     const mine = nth(listed, 0);
-    const node = nth(listed, 1);
+    const quiet = nth(listed, 1);
     const legacy = nth(listed, 2);
 
     const own = header(mine, "Chrome on macOS");
@@ -239,24 +243,24 @@ describe("DevicesList", () => {
     ).toBeEnabled();
 
     // Opening another closes the first.
-    const nodeHeader = header(node, "Unnamed node");
-    nodeHeader.focus();
+    const quietHeader = header(quiet, "Firefox on Linux");
+    quietHeader.focus();
     await user.keyboard("{Enter}");
-    expect(nodeHeader).toHaveAttribute("aria-expanded", "true");
+    expect(quietHeader).toHaveAttribute("aria-expanded", "true");
     expect(own).toHaveAttribute("aria-expanded", "false");
     expect(hasDetail(mine, "Paired")).toBe(false);
     expect(
       screen.queryByRole("button", { name: "Revoke Chrome on macOS" }),
     ).not.toBeInTheDocument();
     // Never connected: no connection time.
-    expect(timeIn(detail(node, "Paired"), PAIRED)).toBeInTheDocument();
-    expect(hasDetail(node, "Last connected")).toBe(false);
+    expect(timeIn(detail(quiet, "Paired"), PAIRED)).toBeInTheDocument();
+    expect(hasDetail(quiet, "Last connected")).toBe(false);
     expect(
-      within(node).getByRole("button", { name: "Revoke Unnamed node" }),
+      within(quiet).getByRole("button", { name: "Revoke Firefox on Linux" }),
     ).toBeVisible();
 
     await user.keyboard(" ");
-    expect(nodeHeader).toHaveAttribute("aria-expanded", "false");
+    expect(quietHeader).toHaveAttribute("aria-expanded", "false");
     expect(
       screen.queryByRole("button", { name: /^Revoke/ }),
     ).not.toBeInTheDocument();
@@ -267,166 +271,6 @@ describe("DevicesList", () => {
     expect(hasDetail(legacy, "Last connected")).toBe(false);
     await user.click(legacyHeader);
     expect(legacyHeader).toHaveAttribute("aria-expanded", "false");
-  });
-
-  it("shows a node by the user's name, else its host name", async () => {
-    const user = userEvent.setup();
-    renderList([
-      device({ id: 7, client: "Chrome on macOS" }),
-      device({ id: 8, kind: "node", hostname: "studio-mac.local" }),
-      device({
-        id: 9,
-        kind: "node",
-        name: "Living room",
-        hostname: "studio-mac.local",
-      }),
-    ]);
-    const listed = rows("Paired devices", 3);
-    const hosted = nth(listed, 1);
-    const named = nth(listed, 2);
-    expect(within(hosted).getByText("studio-mac.local")).toBeVisible();
-    expect(within(named).getByText("Living room")).toBeVisible();
-    expect(named).not.toHaveTextContent("studio-mac.local");
-
-    await user.click(header(named, "Living room"));
-    // Nothing to rename with, so no field.
-    expect(within(named).queryByRole("textbox")).not.toBeInTheDocument();
-  });
-
-  it("renames a node, retries a failed save, and clears back to the host name", async () => {
-    const user = userEvent.setup();
-    const onRename = vi.fn<NonNullable<Engine["renameNode"]>>(() =>
-      Promise.resolve(true),
-    );
-    const list = (name?: string) => (
-      <DevicesList
-        devices={[
-          device({ id: 7, client: "Chrome on macOS" }),
-          device({
-            id: 8,
-            kind: "node",
-            hostname: "studio-mac.local",
-            ...(name === undefined ? {} : { name }),
-          }),
-        ]}
-        currentId={7}
-        onRename={onRename}
-        onRevoke={vi.fn()}
-        disabled={false}
-      />
-    );
-    const { rerender } = render(list());
-    await user.click(header(screen.getByRole("list"), "Chrome on macOS"));
-    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
-    const toggle = header(screen.getByRole("list"), "studio-mac.local");
-    await user.click(toggle);
-    const field = screen.getByRole("textbox", { name: "Node name" });
-    expect(field).toHaveValue("");
-    expect(field).toHaveAttribute("placeholder", "studio-mac.local");
-
-    // Escape, and leaving an unchanged field, save nothing.
-    await user.type(field, "Attic{Escape}");
-    expect(field).toHaveValue("");
-    await user.tab();
-    expect(onRename).not.toHaveBeenCalled();
-
-    onRename.mockImplementationOnce((_id, _name, showFailure) => {
-      // Shown here, so it does not also go to the app's error.
-      expect(showFailure?.(MESSAGES.unavailable)).toBe(true);
-      return Promise.resolve(false);
-    });
-    await user.type(field, " Living room {Enter}");
-    expect(onRename).toHaveBeenLastCalledWith(
-      8,
-      "Living room",
-      expect.any(Function),
-    );
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      MESSAGES.unavailable,
-    );
-    expect(field).toHaveAccessibleDescription(MESSAGES.unavailable);
-    expect(field).toHaveValue(" Living room ");
-
-    // Leaving the field keeps the text and the reason, and sends nothing.
-    await user.tab();
-    const retry = screen.getByRole("button", { name: "Try again" });
-    expect(retry).toHaveFocus();
-    expect(onRename).toHaveBeenCalledTimes(1);
-    await user.click(retry);
-    expect(onRename).toHaveBeenCalledTimes(2);
-    expect(onRename).toHaveBeenLastCalledWith(
-      8,
-      "Living room",
-      expect.any(Function),
-    );
-    expect(field).toHaveFocus();
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-
-    rerender(list("Living room"));
-    await waitFor(() => {
-      expect(field).toHaveValue("Living room");
-    });
-    expect(toggle).toHaveAccessibleName(/^Living room\b/);
-
-    await user.clear(field);
-    await user.tab();
-    expect(onRename).toHaveBeenLastCalledWith(8, null, expect.any(Function));
-    await waitFor(() => {
-      expect(field).toHaveAttribute("aria-busy", "false");
-    });
-  });
-
-  it("shows a failed rename in a row closed meanwhile, but not once it left", async () => {
-    const user = userEvent.setup();
-    const attempts: {
-      readonly fail: () => boolean | undefined;
-      readonly settle: (saved: boolean) => void;
-    }[] = [];
-    const { unmount } = render(
-      <DevicesList
-        devices={[device({ id: 8, kind: "node" })]}
-        currentId={7}
-        onRename={(_id, _name, showFailure) =>
-          new Promise<boolean>((settle) => {
-            attempts.push({
-              fail: () => showFailure?.(MESSAGES.unavailable),
-              settle,
-            });
-          })
-        }
-        onRevoke={vi.fn()}
-        disabled={false}
-      />,
-    );
-    const toggle = header(screen.getByRole("list"), "Unnamed node");
-    await user.click(toggle);
-    await user.type(screen.getByRole("textbox"), "Attic");
-    // Closing the row leaves the field, which saves the name.
-    await user.click(toggle);
-    expect(attempts).toHaveLength(1);
-    act(() => {
-      expect(attempts[0]?.fail()).toBe(true);
-      attempts[0]?.settle(false);
-    });
-    expect(await screen.findByRole("alert")).toBeVisible();
-    expect(screen.getByRole("textbox")).toHaveValue("Attic");
-
-    // The closed row closes once the name is saved.
-    await waitFor(() => {
-      expect(screen.getByRole("textbox")).toHaveAttribute("aria-busy", "false");
-    });
-    await user.click(screen.getByRole("button", { name: "Try again" }));
-    expect(attempts).toHaveLength(2);
-    attempts[1]?.settle(true);
-    await waitFor(() => {
-      expect(toggle).toHaveAttribute("aria-expanded", "false");
-    });
-
-    // Settings closed meanwhile: the failure is left to the app's error.
-    await user.click(toggle);
-    await user.type(screen.getByRole("textbox"), "Attic{Enter}");
-    unmount();
-    expect(attempts[2]?.fail()).toBe(false);
   });
 
   it("names the target in the confirmation and revokes only on confirm", async () => {
@@ -470,7 +314,7 @@ describe("DevicesList", () => {
     expect(onRevoke).toHaveBeenCalledExactlyOnceWith(7);
   });
 
-  it("names the linked node that goes with a revoked device, but not the reverse", async () => {
+  it("names the linked node that goes with a revoked device", async () => {
     const user = userEvent.setup();
     const onRevoke = renderList([
       device({ id: 7, client: "Safari on iPhone" }),
@@ -498,13 +342,6 @@ describe("DevicesList", () => {
     await user.click(within(both).getByRole("button", { name: "Revoke" }));
     // The engine removes the node itself.
     expect(onRevoke).toHaveBeenCalledExactlyOnceWith(4108);
-
-    await user.click(header(list, "MacBook"));
-    expect(detail(list, "Device")).toHaveTextContent("Safari on macOS");
-    await user.click(screen.getByRole("button", { name: "Revoke MacBook" }));
-    expect(
-      screen.getByRole("dialog", { name: "Revoke MacBook?" }),
-    ).toBeVisible();
     expect(document.body).not.toHaveTextContent(/410\d/);
   });
 
@@ -513,7 +350,7 @@ describe("DevicesList", () => {
     const listed = [
       device({ id: 7, client: "Chrome on macOS" }),
       device({ id: 8, client: "Firefox on Linux" }),
-      device({ id: 9, kind: "node" }),
+      device({ id: 9 }),
     ];
     const onRevoke = vi.fn<(id: number) => void>();
     const { rerender } = render(
@@ -555,16 +392,16 @@ describe("DevicesList", () => {
     expect(list).toHaveFocus();
 
     // Focus the user moved elsewhere stays where it is.
-    await user.click(header(list, "Unnamed node"));
-    const node = screen.getByRole("button", { name: "Revoke Unnamed node" });
-    await user.click(node);
+    await user.click(header(list, "Unnamed device"));
+    const last = screen.getByRole("button", { name: "Revoke Unnamed device" });
+    await user.click(last);
     await user.click(
       within(
-        screen.getByRole("dialog", { name: "Revoke Unnamed node?" }),
+        screen.getByRole("dialog", { name: "Revoke Unnamed device?" }),
       ).getByRole("button", { name: "Revoke" }),
     );
     await waitFor(() => {
-      expect(node).toHaveFocus();
+      expect(last).toHaveFocus();
     });
     const own = header(list, "Chrome on macOS");
     own.focus();
@@ -645,18 +482,12 @@ describe("DevicesList", () => {
     expect(screen.queryByRole("list")).not.toBeInTheDocument();
     unmount();
 
-    renderList([device({ id: 7 }), device({ id: 8, kind: "node" })], {
-      disabled: true,
-    });
+    renderList([device({ id: 7 })], { disabled: true });
     const list = screen.getByRole("list", { name: "Paired devices" });
     // Details still open while busy; only revoking waits.
     await user.click(header(list, "Unnamed device"));
     expect(
       screen.getByRole("button", { name: "Revoke Unnamed device" }),
-    ).toBeDisabled();
-    await user.click(header(list, "Unnamed node"));
-    expect(
-      screen.getByRole("button", { name: "Revoke Unnamed node" }),
     ).toBeDisabled();
   });
 });

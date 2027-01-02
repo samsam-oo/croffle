@@ -576,6 +576,28 @@ fn credentials_never_show() {
 }
 
 #[test]
+fn channel_excerpts_decode_once_before_the_byte_limit() {
+    assert_eq!(
+        excerpt("#[42:A%25%5B%5D%40%23] #[43:%23%5B7:안쪽%5D]".to_owned()),
+        ("#A%[]@# ##[7:안쪽]".to_owned(), false)
+    );
+    let text = format!(
+        "{}#[42:제목]{}",
+        "a".repeat(MAX_TEXT_BYTES - 2),
+        "z".repeat(30)
+    );
+    let (shown, cut) = excerpt(text);
+    assert!(cut);
+    assert!(shown.ends_with(CUT));
+    assert!(!shown.contains("#[42:"));
+    assert!(shown.len() <= MAX_TEXT_BYTES);
+    assert_eq!(
+        excerpt("#[042:title] #[42:bad%2f]".to_owned()),
+        ("#[042:title] #[42:bad%2f]".to_owned(), false)
+    );
+}
+
+#[test]
 fn a_full_page_stays_within_its_size() {
     let author = "U12345678901234567890123";
     let c = slack(json!({"users": [author]}));

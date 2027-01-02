@@ -16,6 +16,7 @@ use std::time::Duration;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
+use croffle_engine_core::text::chat_links;
 use serde::{Deserialize, Deserializer, Serialize};
 use sqlx::types::Json;
 use sqlx::{Postgres, Transaction};
@@ -39,6 +40,9 @@ static ARCHIVES: Semaphore = Semaphore::const_new(2);
 
 /// A folder's full path and inherited archive state; eight levels, as in the
 /// tree. Dates on old archive markers remain null rather than being invented.
+/// Keep the old raw title key for filtering and ordering, without the tree's
+/// extra token context. Only derived link-containing cursor titles need their
+/// raw key reread; ordinary cursors keep their echoed key across renames.
 const LIST: &str = concat!(
     "WITH RECURSIVE folders AS ( \
         SELECT f.id, f.title AS text_path, \
@@ -51,10 +55,11 @@ const LIST: &str = concat!(
             jsonb_build_object('id', f.id, 'title', f.title, 'archived', f.archived)), \
             p.archived OR f.archived, greatest(p.archived_at_ms, f.archived_at_ms), p.depth + 1 \
         FROM croffle.chat_folders f JOIN folders p ON f.parent_id = p.id WHERE p.depth < 8 \
-    ), candidates AS MATERIALIZED ( \
+    ), raw_candidates AS ( \
         SELECT s.id, s.room, coalesce(s.bot_id, 0) AS bot_id, s.members, ",
     tree::displayed_title!(),
-    " AS title, s.folder_id, coalesce(f.path, '[]'::jsonb) AS folder_path, \
+    " AS title, s.title = $1 AS derived_title, \
+            s.folder_id, coalesce(f.path, '[]'::jsonb) AS folder_path, \
             coalesce(f.text_path, '') AS text_path, \
             s.archived, coalesce(f.archived, false) AS archived_by_folder, \
             greatest(r.archived_at_ms, f.archived_at_ms) AS archived_at_ms, \
@@ -76,6 +81,10 @@ const LIST: &str = concat!(
             AND (NOT $6 OR s.folder_id IS NOT DISTINCT FROM $7::bigint) \
             AND ($8::text IS NULL OR (CASE WHEN s.room IS NULL AND cardinality(s.members) = 0 \
                 THEN 'direct' ELSE 'group' END) = $8) \
+    ), candidates AS MATERIALIZED ( \
+        SELECT r.*, CASE WHEN r.derived_title \
+            THEN btrim(left(btrim(regexp_replace(r.title, '[[:space:][:cntrl:]]+', ' ', 'g')), $2)) \
+            ELSE r.title END AS title_key FROM raw_candidates r \
     ), keyed AS ( \
         SELECT c.*, hit.message_source, CASE $9::text WHEN 'activity_desc' THEN activity \
             WHEN 'archived_desc' THEN coalesce(archived_at_ms, 0) \
@@ -86,7 +95,9 @@ const LIST: &str = concat!(
                 'role', CASE WHEN e.kind IN ('user', 'import_user', 'import_user_part') \
                     THEN 'user' WHEN e.room_seq > 0 THEN 'post' ELSE 'assistant' END, \
                 'author', e.author, 'author_bot', e.author_bot, 'created_at_ms', m.created_at_ms, \
-                'cut', x.start > 1, 'text', substr(e.text, x.start, $22), \
+                'cut', x.start > $25 + 1, 'lead', least(x.start - 1, $25), \
+                'text', substr(e.text, greatest(x.start - $25, 1), \
+                    $22 + least(x.start - 1, $25)), \
                 'more', char_length(e.text) >= x.start + $22) AS message_source \
             FROM croffle.chat_events e CROSS JOIN LATERAL ( \
                 (SELECT n.cursor, n.bot_id, n.created_at_ms FROM croffle.chat_events n \
@@ -120,7 +131,7 @@ const LIST: &str = concat!(
             AND ($13::bigint IS NULL OR archived_at_ms < $13) \
             AND (cardinality($14::text[]) = 0 \
                 OR NOT EXISTS (SELECT 1 FROM unnest($14::text[]) w \
-                    WHERE strpos(lower(c.title), lower(w)) = 0) \
+                    WHERE strpos(lower(c.title_key), lower(w)) = 0) \
                 OR NOT EXISTS (SELECT 1 FROM unnest($14::text[]) w \
                     WHERE strpos(lower(c.text_path), lower(w)) = 0) \
                 OR EXISTS (SELECT 1 FROM croffle.bots b \
@@ -135,12 +146,14 @@ const LIST: &str = concat!(
         FROM croffle.bots b WHERE b.id = k.bot_id OR b.id = ANY(k.members)), '[]'::jsonb) AS bots \
     FROM keyed k WHERE $15::bigint IS NULL OR \
         CASE WHEN $9 = 'title_asc' THEN \
-            (title COLLATE \"C\", id) > ($17::text COLLATE \"C\", $15) \
+            (title_key COLLATE \"C\", id) > (coalesce((SELECT title_key FROM candidates \
+                WHERE id = $15 AND derived_title AND (strpos(title, '#[') > 0 OR char_length(title) > $2)), \
+                $17::text) COLLATE \"C\", $15) \
         WHEN $9 = 'archived_asc' THEN (archived_at_ms IS NULL, number, id) \
             > ($23::boolean, $16::bigint, $15) \
         WHEN $9 = 'created_asc' THEN (number, id) > ($16::bigint, $15) \
         ELSE (number, id) < ($16::bigint, $15) END \
-    ORDER BY CASE WHEN $9 = 'title_asc' THEN title END COLLATE \"C\" ASC, \
+    ORDER BY CASE WHEN $9 = 'title_asc' THEN title_key END COLLATE \"C\" ASC, \
         CASE WHEN $9 = 'archived_asc' THEN archived_at_ms IS NULL END ASC, \
         CASE WHEN $9 IN ('created_asc', 'archived_asc') THEN number END ASC, \
         CASE WHEN $9 NOT IN ('title_asc', 'created_asc', 'archived_asc') THEN number END DESC, \
@@ -270,6 +283,7 @@ struct MessageSource {
     author_bot: i64,
     created_at_ms: i64,
     cut: bool,
+    lead: i32,
     text: String,
     more: bool,
 }
@@ -296,7 +310,7 @@ impl From<MessageSource> for MessageMatch {
             author_bot: source.author.is_some().then_some(source.author_bot),
             author: source.author,
             created_at_ms: source.created_at_ms,
-            snippet: search::snippet(&source.text, source.cut, source.more),
+            snippet: search::window(&source.text, source.lead, source.cut, source.more),
         }
     }
 }
@@ -310,6 +324,8 @@ struct Chat {
     members: Vec<i64>,
     bots: Json<Vec<Bot>>,
     title: String,
+    #[serde(skip)]
+    derived_title: bool,
     folder_id: Option<i64>,
     folder_path: Json<Vec<Folder>>,
     archived: bool,
@@ -435,6 +451,7 @@ async fn page(
         .bind(search::SNIPPET_WINDOW)
         .bind(after.is_some_and(|cursor| cursor.unknown))
         .bind(friends)
+        .bind(chat_links::MAX_TOKEN_CHARS as i32)
         .fetch_all(&mut *tx)
         .await?;
     let more = chats.len() > usize::try_from(limit).map_err(|_| Fault::Invalid)?;
@@ -495,6 +512,11 @@ async fn details(
         stats.extend(posts);
     }
     for chat in chats {
+        if chat.derived_title
+            && let std::borrow::Cow::Owned(title) = tree::display_title(&chat.title)
+        {
+            chat.title = title;
+        }
         chat.last_message = previews.remove(&chat.id);
         chat.message_match = chat.message_source.take().map(|Json(source)| source.into());
         if let Some((_, count, first, last)) = stats.iter().find(|(id, ..)| *id == chat.id) {

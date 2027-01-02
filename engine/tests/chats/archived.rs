@@ -525,6 +525,111 @@ async fn archive_echoes_displayed_title_cursors_with_long_multibyte_queries() {
 }
 
 #[tokio::test]
+async fn archive_search_windows_decode_once_and_strip_clipped_tokens() {
+    let setup = Setup::start().await;
+    let chat = setup.chat("검색기록", None, &[]).await;
+    let text = format!(
+        "{} #[9223372036854775807:{}] needle #[42:%23%5B7:안%5D]",
+        "가".repeat(500),
+        "%23".repeat(120)
+    );
+    let cursor = setup.say(chat, "user", &text).await;
+    setup.archive("chat", chat, true).await;
+    let page = setup
+        .list(json!({"q":"needle","search_messages":true}))
+        .await;
+    assert_eq!(ids(&page), [chat]);
+    assert_eq!(page["chats"][0]["message_match"]["cursor"], cursor);
+    assert_eq!(
+        page["chats"][0]["message_match"]["snippet"],
+        format!("…{} needle ##[7:안]", "#".repeat(121))
+    );
+    let clipped = format!(
+        "needle {}#[9223372036854775807:{}]",
+        " ".repeat(360),
+        "%23".repeat(120)
+    );
+    setup.say(chat, "assistant", &clipped).await;
+    let page = setup
+        .list(json!({"q":"needle","search_messages":true}))
+        .await;
+    assert_eq!(page["chats"][0]["message_match"]["snippet"], "needle…");
+    // Matching still uses the stored source, not the shortened display text.
+    let page = setup
+        .list(json!({"q":"9223372036854775807","search_messages":true}))
+        .await;
+    assert_eq!(ids(&page), [chat]);
+    assert!(
+        !page["chats"][0]["message_match"]["snippet"]
+            .as_str()
+            .expect("snippet")
+            .contains("9223372036854775807")
+    );
+    let stored: String = sqlx::query_scalar("SELECT text FROM croffle.events WHERE cursor = $1")
+        .bind(cursor)
+        .fetch_one(&setup.harness.pool)
+        .await
+        .expect("stored text");
+    assert_eq!(stored, text);
+    setup.finish().await;
+}
+
+#[tokio::test]
+async fn archive_title_pages_keep_raw_order_without_raw_title_cursors() {
+    let setup = Setup::start().await;
+    let literal = setup.chat("! ordinary", None, &[]).await;
+    setup.archive("chat", literal, true).await;
+    let mut derived = Vec::new();
+    for id in [42, 43] {
+        let chat = setup.chat("New chat", None, &[]).await;
+        setup
+            .say(chat, "user", &format!("#[{id}:{}]", "%23".repeat(120)))
+            .await;
+        setup.archive("chat", chat, true).await;
+        derived.push(chat);
+    }
+    let nested = setup.chat("New chat", None, &[]).await;
+    setup.say(nested, "user", "#[44:%23%5B7:안%5D]").await;
+    setup.archive("chat", nested, true).await;
+    let explicit = setup.chat("#[45:Literal]", None, &[]).await;
+    setup.archive("chat", explicit, true).await;
+    let mut expected = vec![literal];
+    expected.extend(derived);
+    expected.push(nested);
+    expected.push(explicit);
+    let mut after = Value::Null;
+    for (index, chat) in expected.iter().enumerate() {
+        let mut body = json!({"sort":"title_asc","limit":1});
+        if !after.is_null() {
+            body["after"] = after;
+        }
+        let page = setup.list(body).await;
+        assert_eq!(ids(&page), [*chat]);
+        let title = match index {
+            0 => "! ordinary".to_owned(),
+            1 | 2 => "#".repeat(80),
+            3 => "##[7:안]".to_owned(),
+            _ => "#[45:Literal]".to_owned(),
+        };
+        assert_eq!(page["chats"][0]["title"], title);
+        after = page["next"].clone();
+        if index + 1 < expected.len() {
+            assert_eq!(after["title"], title);
+        } else {
+            assert_eq!(after, Value::Null);
+        }
+    }
+    // Longer raw fetches must not broaden the old 120-character title match.
+    let tail = setup.chat("New chat", None, &[]).await;
+    setup
+        .say(tail, "user", &format!("{} #[42:needle]", "앞".repeat(121)))
+        .await;
+    setup.archive("chat", tail, true).await;
+    assert!(ids(&setup.list(json!({"q":"needle"})).await).is_empty());
+    setup.finish().await;
+}
+
+#[tokio::test]
 async fn archive_requires_an_active_device_and_valid_bounded_json() {
     let setup = Setup::start().await;
     let json_header = "Content-Type: application/json";

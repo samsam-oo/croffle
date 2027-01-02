@@ -12,23 +12,26 @@ import {
 } from "../../ui";
 import { PlainText } from "../chat/PlainText";
 import { canManage, MemberAccess, roles } from "../people/MemberAccess";
+import { PairingDialog } from "../people/PairingDialog";
 import type { PeopleApi } from "../people/types";
-import { PairingDialog } from "./PairingDialog";
+import { UsableLinks } from "./Links";
 
 export const MEMBERS_ID = "members";
 
-/** Keep both the selected account and the one-use invitation off the URL. */
+/** Keep both the selected account and the invitation off the URL. */
 export function MembersPage({
+  engineKey,
   api,
+  online,
   notice,
 }: {
+  readonly engineKey: string;
   readonly api: PeopleApi;
+  readonly online: boolean;
   readonly notice: ReactNode;
 }) {
   const t = useT();
-  const [detail, setDetail] = useState<
-    { token: string | null } | { id: string } | null
-  >(null);
+  const [detail, setDetail] = useState<"invite" | { id: string } | null>(null);
   const returnFocus = useRef<HTMLButtonElement>(null);
   const close = () => {
     // An action can finish after its dialog was dismissed and another opened.
@@ -37,17 +40,9 @@ export function MembersPage({
   const { me, members } = api.accounts;
   const others = members.filter(({ id }) => id !== me.id);
   const member =
-    detail !== null && "id" in detail
+    typeof detail === "object" && detail !== null
       ? others.find(({ id }) => id === detail.id)
       : undefined;
-  async function invite() {
-    try {
-      const { token } = await api.account({ op: "invite" });
-      if (token !== undefined) setDetail({ token });
-    } catch {
-      // The page displays the directory error.
-    }
-  }
   return (
     <SettingsPage
       title={t("settings.page.members")}
@@ -58,10 +53,10 @@ export function MembersPage({
           aria-haspopup="dialog"
           onClick={(event) => {
             returnFocus.current = event.currentTarget;
-            void invite();
+            setDetail("invite");
           }}
         >
-          {t("settings.members.invite")}
+          {t("people.invite")}
         </Button>
       }
     >
@@ -115,20 +110,13 @@ export function MembersPage({
           )}
         </SettingsGroup>
         <DialogExit>
-          {detail === null ? null : "token" in detail ? (
+          {detail === null ? null : detail === "invite" ? (
             <PairingDialog
-              title={t("settings.members.invite")}
-              description={t("settings.members.invite.hint")}
-              token={detail.token}
-              username={null}
+              api={api}
+              op="invite"
               returnFocus={returnFocus}
-              onExpire={() => {
-                setDetail({ token: null });
-              }}
               onClose={close}
-            >
-              {notice}
-            </PairingDialog>
+            />
           ) : (
             <DetailPage
               local
@@ -151,6 +139,12 @@ export function MembersPage({
           )}
         </DialogExit>
       </SettingsSection>
+      <UsableLinks
+        engineKey={engineKey}
+        online={online}
+        kind="invite"
+        accounts={api.accounts}
+      />
     </SettingsPage>
   );
 }

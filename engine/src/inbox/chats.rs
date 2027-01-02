@@ -126,7 +126,7 @@ macro_rules! visible_reply {
 // report on it, but nobody looks into a hidden chat: there every failure counts.
 const FAILURES: &str = concat!(
     "SELECT f.cursor, f.created_at_ms, f.text AS reason, ok.cursor IS NULL AS pending, \
-        s.id AS session, f.bot_id, b.name AS bot, ",
+        s.id AS session, f.bot_id, b.name AS bot, s.title = $1 AS derived_title, ",
     tree::displayed_title!(),
     " AS title FROM croffle.sessions s \
     CROSS JOIN LATERAL ( \
@@ -219,6 +219,7 @@ const REPLIES: &str = concat!(
         FROM marked WINDOW thread AS (PARTITION BY session_id, scheduled) \
         ORDER BY session_id, scheduled, cursor DESC \
     ) SELECT r.cursor, r.created_at_ms, r.scheduled, r.total, r.unread, r.bot_id, s.id AS session, \
+        s.title = $1 AS derived_title, \
         CASE WHEN p.cursor = r.cursor THEN b.name END AS bot, \
         CASE WHEN p.cursor = r.cursor THEN ",
     tree::displayed_title!(),
@@ -320,7 +321,8 @@ const REQUESTS: &str = concat!(
             OR (q.status = 'pending' AND q.expires_at > now() AND ",
     running!("q.turn"),
     ")) \
-    ) SELECT r.*, b.name AS bot, CASE WHEN s.channel_only THEN 0 ELSE s.id END AS session, \
+    ) SELECT r.*, b.name AS bot, s.title = $1 AS derived_title, \
+        CASE WHEN s.channel_only THEN 0 ELSE s.id END AS session, \
         CASE WHEN NOT s.channel_only THEN ",
     tree::displayed_title!(),
     " END AS title FROM cards r JOIN croffle.sessions s ON s.id = r.session_id \
@@ -378,10 +380,22 @@ fn item(
     let cursor: i64 = row.try_get("cursor")?;
     let session: i64 = row.try_get("session")?;
     let bot: &str = row.try_get("bot")?;
+    let raw_title: Option<&str> = row.try_get("title")?;
+    let derived: bool = row.try_get("derived_title")?;
+    let displayed_title = raw_title.map(|raw| {
+        if derived {
+            tree::display_title(raw)
+        } else {
+            std::borrow::Cow::Borrowed(raw)
+        }
+    });
     let chat = if session == 0 {
         texts.channel_approvals
     } else {
-        notifications::named(row.try_get("title")?).unwrap_or(texts.new_chat)
+        displayed_title
+            .as_deref()
+            .and_then(notifications::named)
+            .unwrap_or(texts.new_chat)
     };
     let title = notifications::title(bot, Some(chat), None);
     // Removing markup and invisible characters can reassemble a secret. One

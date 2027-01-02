@@ -42,9 +42,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0440](docs/adr/0440-active-account-links.md)): app-issued device and
   invitation links support selectable expiry, no expiry, reuse, active-only
   listing and cancellation. Sign-in links belong to one account; all managers
-  share invitations. Disconnect revokes the active device and its links, not
-  other devices' links. [RPC](docs/rpc.md#active-account-links), migration
-  `0223` on the existing tables. Back up first. No management screens here.
+  share invitations. **Pair another device** and **Invite member** ask for the
+  expiry and reuse first. Devices and Members list their usable links, and
+  Settings → Connections → Issued links has both kinds. Disconnect revokes the
+  active device and its links, not other devices' links.
+  [RPC](docs/rpc.md#active-account-links), migration `0223` on the existing
+  tables. Back up first.
 
 - **Explicit chat references and form mentions** (owner direction, items
   28/28b; details drafted in proposed
@@ -66,7 +69,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   chats by title in messages and question cards, and a message shows a chosen
   one as a link (proposed
   [0444](docs/adr/0444-choose-chats-with-a-number-sign.md)). No migration or
-  real-model verification here. See [exact grammar and picker RPC](docs/rpc.md#explicit-chat-mentions),
+  real-model verification here. Alerts, previews and search results made by the
+  engine show `#제목` from the selected label, without a title lookup or new
+  field; stored messages retain the original token. See
+  [exact grammar and picker RPC](docs/rpc.md#explicit-chat-mentions),
   [model contract](docs/documents.md#explicit-chat-references) and
   [disclosure limits](docs/security.md#explicit-chat-mentions).
 
@@ -86,8 +92,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   proposed): [engine updates](docs/adr/0419-engine-updates.md) allow a
   short disconnect, drain on `SIGTERM` and resume only work safe to start
   again. [Standalone node updates](docs/adr/0420-node-updates.md) require
-  an explicit request, not an automatic install. This is the backend
-  contract, not the button. [Channel settings](docs/adr/0421-channel-reload.md)
+  an explicit request, not an automatic install; the button is in
+  Settings (proposed [0434](docs/adr/0434-nodes-on-the-devices-page-and-a-page-for-each.md)).
+  [Channel settings](docs/adr/0421-channel-reload.md)
   can change without cycling unrelated connections.
 
 - **Question-card pictures and photo answers** (owner approved H option A
@@ -95,8 +102,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0435](docs/adr/0435-images-in-question-cards-and-photo-answers.md)):
   question pictures below the question, small pictures beside choices, a
   selection action in the enlarged view, and a separate photo-answer
-  question are the approved direction. This work is **backend only**, after
-  [0431](docs/adr/0431-questions-without-a-deadline.md); it adds no UI.
+  question are the approved direction, after
+  [0431](docs/adr/0431-questions-without-a-deadline.md). The app shows all of
+  them; photos are uploaded only when the answer is sent, and a failed one is
+  sent again without the others. Not tried on a real phone or with a real AI.
   `questions[].images` and choice `image`/`gallery` references can use
   several visible chat galleries from the same bot, chat and turn, never
   channel-only ones, not only the newest six pictures. New `photo` answers
@@ -1862,21 +1871,20 @@ tied to a single bot: one node holds separate sessions for several bots.
   2026-12-22; details drafted in the proposed
   [0071](docs/adr/0071-nodes-in-settings-and-a-floating-screen.md)): the
   workspace is the chat list and the conversation, without a screen panel.
-  Settings → Connections → Nodes has "Add node" beside the title and a
-  single list showing each node's name, state and access. Except for the
-  desktop app's own node (see "This computer" below), the actions are
-  "Details" and "Edit access", or "Review" while the node waits for
-  approval. Each opens a dialog named for the node, on a
-  phone a sheet from the bottom, and only one is open at a time (a modal
-  instead of forms in the row asked for by the user, 2026-12-24; the rest
-  of it drafted). "Details" holds the name and the node's facts and,
-  each after a confirmation, "Withdraw" and "Revoke". "Edit access" and
-  "Review" hold the scopes and, since the next item, the bots. "Review"
-  itself grants nothing; "Approve node" in it does. Their addresses are
-  `/settings/nodes/<ID>` and `/settings/nodes/<ID>/scopes`; Back or closing
-  returns to the list. The page shows no node ID; nodes of
+  Settings → Connections → Nodes lists each node's name, state and who uses
+  it, those that wait for approval apart, and "Add node" as the last row.
+  Since the owner's confirmed drafts of 2027-01-01 (proposed
+  [0434](docs/adr/0434-nodes-on-the-devices-page-and-a-page-for-each.md)),
+  Devices shows the nodes too, below the devices and "Pair another device",
+  and a node opens as one page over either list: its name, its update, what
+  bots may do as explained switches, which bots, facts about the computer,
+  and "Withdraw all permissions" and "Revoke", which act on a second press.
+  Changes count once saved; "Review" opens the page of a node that waits,
+  and only "Approve node" there grants anything. Addresses are
+  `/settings/nodes/<ID>`, also with `/scopes`, and `/settings/devices/<ID>`.
+  No node ID shows; nodes of
   the same name are numbered, "Studio (1)" and "Studio (2)".
-  Devices still lists them too. While a node waits for approval, a badge
+  While a node waits for approval, a badge
   beside Settings opens that page directly on wide screens. Narrow
   screens show the count on Settings and a shortcut to Nodes inside
   Settings. "Screen" in the open chat's
@@ -2086,8 +2094,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   puts one card with 1 to 12 questions into the chat, with the original 17
   input types and six presentations, and its turn goes on with the answer.
   The backend adds the separate `photo` type in
-  [0435](docs/adr/0435-images-in-question-cards-and-photo-answers.md), without
-  new client controls. It works in every turn,
+  [0435](docs/adr/0435-images-in-question-cards-and-photo-answers.md), with
+  an input of its own in the app. It works in every turn,
   whatever started it (proposed 0336); a card from a channel, webhook or friend's
   turn shows in the app under "Channel approvals", and people there are asked in
   plain text. An
@@ -3572,7 +3580,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   includes bots created later; checking every bot one by one does not.
   Clearing "All" leaves no bot, and clearing one bot under it keeps the other
   current ones. Existing servers and accounts change at once, new ones when
-  added, nodes with "Approve node" or "Save access". Removing, disconnecting,
+  added, nodes with "Approve node" or "Save". Removing, disconnecting,
   withdrawing, and revoking still ask first. No engine or API change.
 - OAuth sign-in for MCP servers (owner request, 2026-12-20: support
   authentication tokens for these MCP servers, based on OAuth; the
@@ -4319,11 +4327,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0171](docs/adr/0171-this-computer-in-nodes-settings.md)): on desktop,
   Settings → Connections → Nodes lists "This computer" once, first, with
   local controls and approval status beside the node's state. "Node details"
-  opens the dialog to rename the node, withdraw access or revoke the node.
+  opens the page to rename the node, withdraw access or revoke the node.
   "Change access" ("Review access" while waiting, denied or pending approval)
   and `/settings/nodes/<ID>/scopes` open the same inline form for permissions
   and bots without approving or starting the node. From another device,
-  the access dialog changes only the server grant.
+  the page of the node changes only the server grant.
   The Nodes entry has a status dot. The icon's menu opens this
   page even after a lost connection; before pairing, the app explains how
   to pair. There is no Node button in Chats or separate setup dialog.
@@ -4999,6 +5007,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Mention any of your bots in any private chat | proposed | Owner direction, 2026-12-29: other bots can be mentioned in a chat they are not part of, and in one-to-one chats too. [0288](docs/adr/0288-mention-any-of-your-bots-in-any-chat.md) drafts the rest: the guest that answers once without joining, the rules for names, an unknown `@` staying text in one-to-one chats, what a guest sees and may do, the catch-up of the chat's own bot, no learning, and the list in the app. Not tried with a real AI CLI. Open: acceptance, and whether a guest should be easy to add to a group for good. Amends 0047, 0063 and 0064 in part. What a guest may start is widened by 0336. Direct-chat guest calls superseded in part by 0377: one-to-one mentions are references only, while private-group user prose supports mentions anywhere. |
 | The chat list by touch, and a menu for each place | proposed | Owner directions with confirmed drafts, 2027-01-01 ([0428](docs/adr/0428-chat-list-by-touch-and-a-menu-for-each-place.md)): a bot at work as a ring on the chat's picture, a long press for the menu of a chat or folder and moving on to drag it, copy buttons that say themselves that they copied, and right-click menus per place with none on an empty one. Implemented in the web app. Real phones, screen readers and the app windows are unverified. |
 | New chat's composer and the phone's keyboard | proposed | Owner directions, 2027-01-01 ([0442](docs/adr/0442-new-chat-composer-and-the-phone-keyboard.md)): on a phone New chat's large composer sits right above the keyboard; the "Send" key of an iPhone adds a line; "Jump to latest" keeps the keyboard. Implemented in the web app. A real iPhone and an iPad with a keyboard are unverified. |
+| Nodes on the Devices page and a page for each | proposed | Owner directions with confirmed drafts, 2027-01-01 ([0434](docs/adr/0434-nodes-on-the-devices-page-and-a-page-for-each.md)): nodes listed below the devices, adding as the last row of each list, one page per node with explained switches and a save bar, and a button that updates a node, in the list and on its page. Implemented in the web app; the engine now also tells of a release for nodes started by hand. A real update, real phones, the native apps and screen readers are unverified. |
 | Settings pages, chat drawers and asking back | proposed | Owner directions with confirmed drafts, 2027-01-01 ([0430](docs/adr/0430-settings-pages-drawers-and-asking-back.md)): tall dialogs as pages in Settings and as drawers from a chat, a skill edited on its page, how often a bot asks back explained, with remembered answers to forget one by one, a sentence for every notification, and the keys of the message field under Shortcuts. Implemented in the web app. Real phones, the native apps and screen readers are unverified. |
 | Mentions anywhere and multiline answers | proposed | Owner-directed 2026-12-31 ([0377](docs/adr/0377-mentions-anywhere-and-multiline-answers.md)): direct-chat mentions reference other bots while the chat's own bot and chosen model answer; picker/highlighting and eligible group/shared mentions work at any position, including after Korean text; text and free question-card answers accept several lines in growing fields. Owner-confirmed drafts 11 and 08: every in-app free-input question card, including Inbox, uses Enter/Shift+Enter for newlines and the send arrow to submit, without changing OS notification quick replies; New chat grows downward before the first send, keeping the title and first line in place, with 384px desktop / 352px mobile text-field ceilings, earlier text-only scrolling in short space and unchanged behavior after send. Drafted: exact punctuation boundaries, unchanged shared access/literal modes and explicit recipients, leading-only command and AI follow-up parsing, retained per-type limits and shared default validation. No migration. Open: acceptance of these drafted details, punctuation and whether limits fit. Amends 0047, 0064, 0116, 0202, 0209, 0288 and 0300 in part. |
 | Flat Chats, optional folders, and a helper model | proposed | Directed by the owner on 2026-12-22 ([0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md)) because Chats was too complicated and folders inside chats hard to grasp: top-level folders instead of groups, none by default, a button that organizes with a light model such as Luna that also names chats and is changed in Settings under "Other", a list like the tabs of the Aside browser, and a new chat that starts with whom to write to. Owner-approved from the assistant's proposal: one flat list with avatars, pins, dragging, and `×` that archives (an archive icon instead, with the "Undo" notice floating above "Settings", per the owner's correction later that day); no automatic "General" rows; folders of one level across bots; Organize only on request, leaving unrelated and hand-sorted chats alone, with an undo; a draft created by its first message, several bots making a group chat without a form; background titles; and organizing preferably from titles only. Clarified by the owner the same day: groups do not exist outside a conversation, not even in the database; "To" lists single bots only, and choosing several always starts a new independent chat. Drafted, not owner-approved: migrations `0039`, `0040`, and `0048`, `chat_order`, `placed_by_hand`, the changed `folder`, `move`, `reorder`, and `order` shapes, `organize` and `undo_organize`, at most 150 chats and a one-hour undo, how "Confirm organize" is cancelled, grouping in the engine what the helper left out, also when the helper fails (with the shown excerpt of a "New chat"), `GET`/`POST /api/ai/helper` with `ai.helper` and what Automatic picks, titles for group chats, removal of the agent's `/chat`, one "Archived chats" page, and labels and keys. Supersedes in part 0047, 0055, 0057, 0061, and 0066 and amends 0026 and 0056. What Organize sends and which chats it offers is superseded in part by the proposed 0155. Open: turning background titles off, and what becomes of empty folders. |

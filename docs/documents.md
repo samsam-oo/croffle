@@ -3736,7 +3736,7 @@ the answers. The only exception is a
 Picture references and the separate `photo` answer type follow proposed
 [ADR 0435](adr/0435-images-in-question-cards-and-photo-answers.md), after
 the durable-card work in 0431. The owner approved H option A for both
-designs; this scope supplies backend and model contracts, **not their UI**.
+designs, which the app shows.
 Use pictures when the user must inspect a design, screenshot or visual
 comparison; use `photo` when actual pictures are needed as the answer,
 not for credentials or when text would suffice. Keep all answering

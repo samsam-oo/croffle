@@ -43,6 +43,7 @@ export default {
   "chatAsking.card.progress": "질문 {step}/{total}",
   "chatAsking.card.send": "답 보내기",
   "chatAsking.card.sendAll": "답 보내기",
+  "chatAsking.card.sendAgain": "다시 보내기",
   "chatAsking.card.sending": "보내는 중…",
   "chatAsking.guide.answer": "답하기",
   "chatAsking.guide.before": "앞 글 보기",
@@ -112,6 +113,24 @@ export default {
   "chatAsking.friend.shares": "내 이름과 이 질문이 공유돼요.",
   "chatAsking.friend.title": "{name} 님에게 물어볼까요?",
   "chatAsking.friend.waiting": "{name} 님의 답을 기다리는 중",
+  "chatAsking.photo.add": "사진 추가",
+  "chatAsking.photo.done": "완료",
+  "chatAsking.photo.failed": "실패",
+  "chatAsking.photo.limits": "사진 6장까지, 모두 합쳐 8MB.",
+  "chatAsking.photo.notSent": "1장을 못 올렸어요. 빼거나 다시 보내 주세요.",
+  "chatAsking.photo.open": "사진 {number} 크게 보기",
+  "chatAsking.photo.progress": "사진 {number}/{total} 올리는 중…",
+  "chatAsking.photo.remove": "사진 {number} 빼기",
+  "chatAsking.photo.sending": "올리는 중",
+  "chatAsking.photo.tooMany":
+    "사진 6장까지, 모두 합쳐 8MB예요. 일부는 빠졌어요.",
+  "chatAsking.photo.waiting": "대기",
+  "chatAsking.photo.ways": "끌어다 놓거나 붙여넣을 수 있어요.",
+  "chatAsking.picture.choose": "이걸로 고르기",
+  "chatAsking.picture.chooseHint": "선택만 바뀌어요. 답변은 카드에서 보내요.",
+  "chatAsking.picture.failed": "그림을 불러오지 못했어요",
+  "chatAsking.picture.list": "‘{question}’ 질문의 그림",
+  "chatAsking.picture.loading": "그림을 불러오고 있어요",
   "chatAsking.picture.of": "{option} 그림",
   "chatAsking.picture.open": "크게 보기",
   "chatAsking.picture.openOf": "{option} 그림 크게 보기",
@@ -142,6 +161,8 @@ export default {
   "chatAsking.problem.orderAll": "모든 항목의 순서를 정해 주세요.",
   "chatAsking.problem.orderOrSkip": "항목의 순서를 정하거나 건너뛰어 주세요.",
   "chatAsking.problem.other": "답을 직접 쓰거나 항목에서 골라 주세요.",
+  "chatAsking.problem.photo": "사진을 추가해 주세요.",
+  "chatAsking.problem.photoOrSkip": "사진을 추가하거나 건너뛰어 주세요.",
   "chatAsking.problem.step": "{step}의 배수를 입력해 주세요.",
   "chatAsking.problem.stepFrom":
     "{min}에 {step}의 배수를 더한 수를 입력해 주세요.",
@@ -171,6 +192,8 @@ export default {
   "chatAsking.send.failed": "답을 보내지 못했어요. 다시 시도해 주세요.",
   "chatAsking.send.limited": "요청이 너무 많아요. 잠시 뒤 다시 시도해 주세요.",
   "chatAsking.send.notSent": "답을 보내지 못했어요. 다시 시도해 주세요.",
+  "chatAsking.send.photosGone":
+    "올린 사진을 이제 쓸 수 없어요. 답을 다시 보내 주세요.",
   "chatAsking.send.refused":
     "엔진이 이 답을 거부했어요. 비밀번호나 키가 있으면 지워 주세요.",
   "chatAsking.send.tooLong":
@@ -180,5 +203,6 @@ export default {
   "chatAsking.summary.delegated": "봇에게 맡김",
   "chatAsking.summary.expired": "시간 안에 답하지 않았어요",
   "chatAsking.summary.interrupted": "답을 받기 전에 봇이 멈췄어요",
+  "chatAsking.summary.photos": "사진 {count}장",
   "chatAsking.summary.skipped": "건너뜀",
 } satisfies Area<"chatAsking">;

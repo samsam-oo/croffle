@@ -46,6 +46,7 @@ import { useFixtureEngine } from "./preview/fixtures";
 import { changeShortcuts, resetShortcuts } from "./ui";
 import { pressTwice } from "./test/press";
 import { pickOption } from "./test/select";
+import { accountLink } from "./test/links";
 import { stubSlides } from "./test/slides";
 import { mediaTarget, stubScreenshots } from "./test/socket";
 import { ACROSS, RETURNED, swipeFromEdge } from "./test/swipe";
@@ -1038,6 +1039,8 @@ describe("Friends", () => {
     }
     if (path === "/api/social")
       return Promise.resolve(Response.json({ contacts }));
+    if (path === "/api/links")
+      return Promise.resolve(Response.json({ links: [] }));
     if (path === "/api/federation")
       return Promise.resolve(
         Response.json({
@@ -2816,7 +2819,9 @@ describe("Friends", () => {
           typeof init.body === "string"
         ) {
           sent.push([path, JSON.parse(init.body)]);
-          return Promise.resolve(Response.json({ token }));
+          return Promise.resolve(
+            Response.json({ token, link: accountLink({ kind: "invite" }) }),
+          );
         }
         return directory(path, role, []);
       });
@@ -2849,8 +2854,12 @@ describe("Friends", () => {
       const dialog = within(
         await screen.findByRole("dialog", { name: "Invite member" }),
       );
+      expect(sent).toEqual([]);
+      await user.click(dialog.getByRole("button", { name: "Create link" }));
       const link = `${window.location.origin}/#pair=${token}`;
-      const field = dialog.getByRole("textbox", { name: "Invitation link" });
+      const field = await dialog.findByRole("textbox", {
+        name: "Invitation link",
+      });
       expect(field).toHaveAttribute("readonly");
       expect(field).toHaveValue(link);
       expect(dialog.queryByRole("button", { name: /request/iu })).toBeNull();
@@ -2863,7 +2872,9 @@ describe("Friends", () => {
       await user.click(dialog.getByRole("button", { name: "Done" }));
       expect(field).not.toBeInTheDocument();
       expect(fake.get().pair).not.toHaveBeenCalled();
-      expect(sent).toEqual([["/api/accounts", { op: "invite" }]]);
+      expect(sent).toEqual([
+        ["/api/accounts", { op: "invite", expiry: "5m", reusable: false }],
+      ]);
     },
   );
 
@@ -2887,10 +2898,16 @@ describe("Friends", () => {
       expect(invite).toBeEnabled();
     });
     await user.click(invite);
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Invite member" }),
+    );
+    await user.click(dialog.getByRole("button", { name: "Create link" }));
     expect(
-      await screen.findByText(/operator to check database permissions/iu),
+      await dialog.findByText(/operator to check database permissions/iu),
     ).toBeVisible();
-    expect(screen.queryByRole("dialog", { name: "Invite member" })).toBeNull();
+    expect(
+      dialog.queryByRole("textbox", { name: "Invitation link" }),
+    ).toBeNull();
   });
 
   it("closes a linked Members page and discards its link when an admin loses access", async () => {
@@ -2899,7 +2916,12 @@ describe("Friends", () => {
     let role = "admin";
     vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
       if (path === "/api/accounts" && typeof init.body === "string")
-        return Promise.resolve(Response.json({ token: "e".repeat(64) }));
+        return Promise.resolve(
+          Response.json({
+            token: "e".repeat(64),
+            link: accountLink({ kind: "invite" }),
+          }),
+        );
       return directory(path, role);
     });
     window.history.replaceState(null, "", "/settings/members");
@@ -2911,6 +2933,9 @@ describe("Friends", () => {
       expect(invite).toBeEnabled();
     });
     await user.click(invite);
+    await user.click(
+      await screen.findByRole("button", { name: "Create link" }),
+    );
     const field = await screen.findByRole("textbox", {
       name: "Invitation link",
     });
@@ -8301,15 +8326,13 @@ describe("devices", () => {
     const dialog = await openDevices(user);
     const list = within(dialog).getByRole("list", { name: "Paired devices" });
     const items = within(list).getAllByRole("listitem");
-    expect(items).toHaveLength(3);
+    expect(items).toHaveLength(2);
     expect(items[0]).toHaveTextContent("Firefox on Linux");
     expect(items[0]).toHaveTextContent("This device");
     expect(items[0]).toHaveTextContent("192.0.2.7");
     expect(items[1]).toHaveTextContent("Unnamed device");
     expect(items[1]).toHaveTextContent("No connection recorded");
     expect(items[1]).not.toHaveTextContent("This device");
-    expect(items[2]).toHaveTextContent("Unnamed node");
-    expect(items[2]).toHaveTextContent("2001:db8::9");
     expect(within(list).queryByText(/revoked/i)).not.toBeInTheDocument();
     // Revoke waits inside each device.
     expect(
@@ -8354,13 +8377,9 @@ describe("devices", () => {
     await user.click(pane.getByRole("button", { name: "1 pending node" }));
     expect(window.location.pathname).toBe("/settings/nodes");
     expect(phoneNavigation()).toBeNull();
-    await user.click(
-      within(pane.getByRole("group", { name: "Unnamed node" })).getByRole(
-        "button",
-        { expanded: false },
-      ),
-    );
-    expect(pane.getByRole("button", { name: "Review" })).toBeEnabled();
+    expect(
+      pane.getByRole("button", { name: "Review Unnamed node" }),
+    ).toBeEnabled();
   });
 
   it("asks before disconnecting from the phone's Settings list", async () => {

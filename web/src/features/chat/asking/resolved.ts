@@ -1,3 +1,5 @@
+import { MAX_IMAGES } from "../../connection";
+
 /** How a bot's question ended, from the text of its `ask_resolved` event. */
 export interface Resolved {
   readonly requestId: string;
@@ -5,6 +7,8 @@ export interface Resolved {
   readonly title: string;
   /** The answers in words, never a file's content; may be empty. */
   readonly summary: string;
+  /** How many photos the answers came with, which its event has. */
+  readonly photos: number;
 }
 
 const STATUSES: Readonly<Record<Resolved["status"], true>> = {
@@ -34,11 +38,23 @@ export function parseResolved(text: string): Resolved | null {
     status,
     title,
     summary,
+    image_count: photos = 0,
   } = value as Readonly<Record<string, unknown>>;
   return typeof requestId === "string" &&
     isStatus(status) &&
     typeof title === "string" &&
     typeof summary === "string"
-    ? { requestId, status, title, summary }
+    ? {
+        requestId,
+        status,
+        title,
+        summary,
+        photos:
+          Number.isSafeInteger(photos) &&
+          Number(photos) > 0 &&
+          Number(photos) <= MAX_IMAGES
+            ? Number(photos)
+            : 0,
+      }
     : null;
 }

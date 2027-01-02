@@ -1,18 +1,10 @@
-import {
-  Bot as BotIcon,
-  Folder,
-  Globe,
-  Monitor,
-  Plug,
-  ShieldCheck,
-  Terminal,
-} from "lucide-react";
+import { Bot as BotIcon, ShieldCheck } from "lucide-react";
 import { useId, type Ref } from "react";
 
 import { t } from "../../i18n";
-import { Checkbox, cn } from "../../ui";
+import { Checkbox } from "../../ui";
 import type { Bot } from "../connection";
-import { BROWSER, FILES, MCP, SCOPES, SCREEN, SHELL } from "../screen/scopes";
+import { SCOPES } from "../screen/scopes";
 import type { Access } from "./mcp";
 import { botCount } from "./McpPage";
 import { AccessFields } from "./McpServerForm";
@@ -21,38 +13,6 @@ import { AccessFields } from "./McpServerForm";
 export function scopeNames(scopes: number): string[] {
   return SCOPES.filter(({ bit }) => (scopes & bit) !== 0).map(
     ({ label }) => label,
-  );
-}
-
-const scopeIcons = {
-  [SHELL]: Terminal,
-  [FILES]: Folder,
-  [SCREEN]: Monitor,
-  [BROWSER]: Globe,
-  [MCP]: Plug,
-};
-
-export function ScopeTags({ scopes }: { readonly scopes: number }) {
-  return (
-    <span className="block min-w-0 text-xs text-balance text-muted-foreground">
-      {SCOPES.map(({ bit, label }) => {
-        if ((scopes & bit) === 0) return null;
-        const Icon = scopeIcons[bit];
-        return (
-          <span
-            key={bit}
-            className="
-              my-0.5 mr-3 inline-flex items-center gap-1 align-middle
-              whitespace-nowrap
-              last:mr-0
-            "
-          >
-            <Icon aria-hidden="true" className="size-4" />
-            {label}
-          </span>
-        );
-      })}
-    </span>
   );
 }
 
@@ -102,11 +62,8 @@ export function ScopeChoices({
   value,
   onChange,
   disabled,
-  roomy = false,
 }: {
   readonly ref?: Ref<HTMLDivElement>;
-  /** A wide access dialog has room for all five permissions in one row. */
-  readonly roomy?: boolean;
   readonly offered: number;
   readonly value: number;
   readonly onChange: (value: number) => void;
@@ -139,10 +96,10 @@ export function ScopeChoices({
         </span>
       </div>
       <div
-        className={cn(
-          "grid grid-cols-2 rounded-lg bg-input p-1",
-          roomy && choices.length > 3 ? "sm:grid-cols-5" : "sm:grid-cols-3",
-        )}
+        className="
+          grid grid-cols-2 rounded-lg bg-input p-1
+          sm:grid-cols-3
+        "
       >
         {choices.map(({ bit, label }) => (
           <Checkbox

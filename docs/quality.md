@@ -734,7 +734,7 @@ prints a summary of the gates that passed. Gates, in order:
   node with it through `croffle pair --no-daemon` on stdin without
   `CROFFLE_NODE_STATE` (the state file lands on the default path, mode
   0600 in a 0700 directory), opens Settings → Connections → Nodes from the
-  waiting node's badge, approves the node there in its "Review" dialog with every
+  waiting node's badge, approves the node there on its page with every
   scope preselected, checks that before any sign-in the chat offers no
   account or model to pick, a message gets no reply but a failure naming
   Settings, and the output and exit status of a `/run printf` command

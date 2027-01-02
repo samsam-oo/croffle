@@ -15,6 +15,7 @@ import {
   DialogTitle,
   ImageDialogContent,
 } from "../../ui";
+import { PlainText } from "./PlainText";
 
 /** A way to another image, at the side of the opened one, readable over any. */
 const BESIDE = `
@@ -54,6 +55,7 @@ export function ImageViewer({
   onRetry,
   alone,
   description,
+  choice,
   onReturnFocus,
 }: {
   readonly open: boolean;
@@ -70,17 +72,27 @@ export function ImageViewer({
   readonly alone: string;
   /** What the images are, as a sentence without its period. */
   readonly description: string;
+  /** Lets the user pick what the image stands for, below it. */
+  readonly choice?: {
+    /** What is asked. */
+    readonly title: string;
+    /** What the image that shows stands for. */
+    readonly label: string;
+    readonly onChoose: () => void;
+  };
   /** Once closed: focuses what stands for the image shown last. */
   readonly onReturnFocus: () => void;
 }) {
   const t = useT();
   const several = count > 1;
-  const name = several
-    ? t("chat.images.nth", {
-        number: String(index + 1),
-        total: String(count),
-      })
-    : alone;
+  // With a choice, what it stands for says more than its place in the row.
+  const name =
+    several && choice === undefined
+      ? t("chat.images.nth", {
+          number: String(index + 1),
+          total: String(count),
+        })
+      : alone;
 
   const go = (next: number) => {
     onIndexChange((next + count) % count);
@@ -126,8 +138,44 @@ export function ImageViewer({
           event.preventDefault();
           onReturnFocus();
         }}
+        footer={
+          choice === undefined ? undefined : (
+            <div className="mx-auto flex dialog-form-width flex-col gap-3">
+              <p className="flex items-baseline justify-between gap-3 text-sm">
+                <span className="min-w-0 font-semibold wrap-anywhere">
+                  <PlainText text={choice.label} />
+                </span>
+                {several ? (
+                  <span
+                    aria-hidden="true"
+                    className="shrink-0 text-muted-foreground tabular-nums"
+                  >
+                    {index + 1}/{count}
+                  </span>
+                ) : null}
+              </p>
+              <Button onClick={choice.onChoose}>
+                {t("chatAsking.picture.choose")}
+              </Button>
+              <p className="text-center text-xs text-muted-foreground">
+                {t("chatAsking.picture.chooseHint")}
+              </p>
+            </div>
+          )
+        }
         controls={
           <>
+            {choice === undefined ? null : (
+              <p
+                aria-hidden="true"
+                className="
+                  absolute top-4 left-4 line-clamp-2 max-w-1/2 text-sm
+                  font-medium wrap-anywhere
+                "
+              >
+                <PlainText text={choice.title} />
+              </p>
+            )}
             {url === null ? (
               <Button
                 variant="outline"

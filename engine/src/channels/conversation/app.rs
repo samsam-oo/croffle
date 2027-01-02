@@ -27,6 +27,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::pin::{Pin, pin};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -39,8 +40,9 @@ use super::commands::{self, Operation};
 use super::registry;
 use super::typing::{Step, Typing, WAIT};
 use crate::Fault;
+use crate::ai::ledger::Kind;
 use crate::ai::tools::Loss;
-use crate::ai::{ChannelPrompt, Piece, silence, tools};
+use crate::ai::{ChannelPrompt, Piece, silence, steer, tools};
 use crate::chat::channel::Turn;
 use crate::chat::runaway::{Limits, Verdict};
 use crate::documents::Unique;
@@ -393,8 +395,17 @@ async fn run_leased(
         c.config.owner,
         turn.place.session_id,
         prompt,
-        lease.context(&tools::Call::default()).approval_mode,
-        pieces,
+        steer::Stream {
+            tx: pieces,
+            inbox: None,
+            images: Arc::default(),
+            files: Arc::default(),
+            reply: Arc::default(),
+            approvals: lease.context(&tools::Call::default()).approval_mode,
+            kind: Kind::Channel,
+            turn: None,
+            compactions: None,
+        },
     ));
     let focus = lease.focus();
     let mut limits = Limits::new(Instant::now());

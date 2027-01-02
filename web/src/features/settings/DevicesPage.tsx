@@ -1,29 +1,34 @@
-import { ArrowUpRight } from "lucide-react";
 import { useRef, useState, type ComponentProps } from "react";
 
 import { useT } from "../../i18n";
-import { Button, SettingsGroup, SettingsPage, SettingsSection } from "../../ui";
-import { RequestError } from "../connection/http";
+import { DialogExit, SettingsPage } from "../../ui";
+import type { Bot } from "../connection";
+import { PairingDialog } from "../people/PairingDialog";
 import type { PeopleApi } from "../people/types";
 import { DevicesList } from "../shell/DevicesList";
-import { navigate } from "../shell/navigation";
-import { PairingDialog } from "./PairingDialog";
-import { Problem } from "./Problem";
-
-type Pairing = "pending" | "failed" | "limited" | { token: string | null };
+import { AddRow } from "./AddRow";
+import { DeviceNodes } from "./DeviceNodes";
+import { UsableLinks } from "./Links";
+import type { NodesEngine } from "./nodeEntries";
 
 /** Mounted for one account only, so a late reply cannot reopen its link. */
 export function DevicesPage({
+  engineKey,
   api,
   online,
   deviceProps,
+  nodesEngine,
+  bots,
 }: {
+  readonly engineKey: string;
   readonly api: PeopleApi | null;
   readonly online: boolean;
   readonly deviceProps: ComponentProps<typeof DevicesList>;
+  readonly nodesEngine: NodesEngine;
+  readonly bots: readonly Bot[];
 }) {
   const t = useT();
-  const [pairing, setPairing] = useState<Pairing | null>(null);
+  const [pairing, setPairing] = useState(false);
   const returnFocus = useRef<HTMLButtonElement>(null);
   const me = api?.accounts.me;
   const unavailable = !online
@@ -31,80 +36,50 @@ export function DevicesPage({
     : me === undefined || me.suspended
       ? t("settings.devices.unavailable")
       : undefined;
-  const pending = pairing === "pending";
-  const disabled = unavailable !== undefined || api?.busy === true || pending;
-  async function pair() {
-    if (api === null) return;
-    setPairing("pending");
-    try {
-      const { token } = await api.account({ op: "pair" });
-      setPairing(token === undefined ? "failed" : { token });
-    } catch (reason) {
-      const limited = reason instanceof RequestError && reason.status === 429;
-      setPairing(limited ? "limited" : "failed");
-    }
-  }
   return (
     <SettingsPage
       title={t("settings.page.devices")}
       description={unavailable ?? undefined}
-      action={
-        <Button
-          ref={returnFocus}
-          size="sm"
-          aria-haspopup="dialog"
-          aria-busy={pending}
-          disabled={disabled}
-          onClick={() => {
-            void pair();
-          }}
-        >
-          {t(pending ? "settings.devices.pairing" : "settings.devices.pair")}
-        </Button>
-      }
-      scope={
-        pairing === "failed" || pairing === "limited" ? (
-          <Problem>
-            {t(
-              pairing === "limited"
-                ? "settings.devices.limited"
-                : "settings.devices.failed",
-            )}
-          </Problem>
-        ) : undefined
-      }
     >
-      <DevicesList {...deviceProps} id="devices" />
-      <SettingsSection>
-        <SettingsGroup layout="list">
-          <Button
-            size="sm"
-            variant="secondary"
+      <DevicesList
+        {...deviceProps}
+        id="devices"
+        add={
+          <AddRow
+            ref={returnFocus}
+            aria-haspopup="dialog"
+            disabled={unavailable !== undefined || api?.busy === true}
             onClick={() => {
-              navigate("settings", "nodes");
+              setPairing(true);
             }}
-            className="self-start"
           >
-            {t("nodes.title")}
-            <ArrowUpRight aria-hidden="true" className="size-4" />
-          </Button>
-        </SettingsGroup>
-      </SettingsSection>
-      {typeof pairing === "object" && pairing !== null && me !== undefined ? (
-        <PairingDialog
-          title={t("settings.devices.link")}
-          description={t("settings.devices.link.hint")}
-          token={pairing.token}
-          username={me.username}
-          returnFocus={returnFocus}
-          onExpire={() => {
-            setPairing({ token: null });
-          }}
-          onClose={() => {
-            setPairing(null);
-          }}
-        />
-      ) : null}
+            {t("people.pair")}
+          </AddRow>
+        }
+      />
+      <UsableLinks
+        engineKey={engineKey}
+        online={online}
+        kind="device"
+        accounts={api?.accounts}
+      />
+      <DeviceNodes
+        engine={nodesEngine}
+        bots={bots}
+        currentId={deviceProps.currentId}
+      />
+      <DialogExit>
+        {pairing && api !== null ? (
+          <PairingDialog
+            api={api}
+            op="pair"
+            returnFocus={returnFocus}
+            onClose={() => {
+              setPairing(false);
+            }}
+          />
+        ) : null}
+      </DialogExit>
     </SettingsPage>
   );
 }

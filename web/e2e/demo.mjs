@@ -37,7 +37,7 @@
  * with it through `croffle pair --no-daemon` on stdin with no state variable
  * set, so the state lands on the default path in a 0700 directory as a 0600
  * file and no service is installed on this computer; and grants the node
- * from its review in Settings → Nodes, opened straight from the pending
+ * on its page in Settings → Nodes, opened straight from the pending
  * badge beside Settings, after which Screen in the chat header offers its
  * Preview and nothing to manage nodes with. New bot finds and previews a
  * Hermes profile in the node's isolated home folder.
@@ -156,8 +156,8 @@
  * the dark theme kept), the bot list beside the chat, with no column right
  * of it, resized with the keyboard and by dragging, its width kept through
  * a reload and window resizes and put back on its default
- * (web/e2e/panes.mjs), the node revoked in Settings → Nodes after its
- * confirmation, Disconnect keeping only the light theme chosen
+ * (web/e2e/panes.mjs), the node revoked in Settings → Nodes with a second
+ * press, Disconnect keeping only the light theme chosen
  * after that in
  * localStorage, also through a reload, accessibility with
  * axe in both themes and on a narrow screen (Settings once its entry
@@ -2870,8 +2870,8 @@ async function checkScreenNav(
 }
 
 /**
- * On the chat list of a narrow screen: withdraws the scopes of the node
- * from its details in Settings → Nodes, so that it waits for approval
+ * On the chat list of a narrow screen: withdraws the permissions of the node
+ * on its page in Settings → Nodes, so that it waits for approval
  * again, then opens Nodes from the badge in the Settings list and
  * approves it.
  */
@@ -2879,33 +2879,23 @@ async function checkPendingNarrow(page, shots) {
   const stage = "a pending node (narrow)";
   const settings = await openSettings(page);
   const entry = nodeEntry(await settings.show("Nodes"));
-  const details = await openNodeDialog(page, entry, "Details", stage);
-  const withdraw = details.dialog.getByRole("button", {
-    name: "Withdraw",
-    exact: true,
-  });
-  await withdraw.click();
-  const confirm = page.getByRole("dialog", {
-    name: "Withdraw every scope?",
-    exact: true,
-  });
-  await confirm
-    .getByRole("button", { name: "Withdraw scopes", exact: true })
-    .click();
-  // The details stay, with nothing left to withdraw.
-  await gone(confirm, NODE_TIMEOUT_MS);
-  await gone(withdraw);
+  const details = await openNodePage(page, entry, stage);
+  await pressTwice(details.shown, "Withdraw all permissions");
+  // The page stays, with nothing left to withdraw.
   await visible(
-    details.dialog.getByRole("button", { name: "Revoke", exact: true }),
-  );
-  await details.dialog
-    .getByRole("button", { name: "Close", exact: true })
-    .click();
-  await nodeDialogClosed(details, stage);
-  await visible(
-    entry.getByText("Pending approval", { exact: true }),
+    details.shown.getByRole("button", { name: "Approve node", exact: true }),
     NODE_TIMEOUT_MS,
   );
+  await countIs(
+    `${stage}: Withdraw once nothing is allowed`,
+    details.shown.getByRole("button", { name: /Withdraw/u }),
+    0,
+  );
+  await details.shown
+    .getByRole("button", { name: "Nodes", exact: true })
+    .click();
+  await nodePageClosed(details, stage);
+  await visible(entry.getByText(NODE_WAITS), NODE_TIMEOUT_MS);
   await settings.close();
   const button = appControls(page).getByRole("button", {
     name: "Settings",
@@ -2944,8 +2934,8 @@ async function checkPendingNarrow(page, shots) {
 }
 
 /**
- * Revokes the node `id`, run by the service `node`, from its details in
- * Settings → Nodes: only its confirmation does it, the engine then lists
+ * Revokes the node `id`, run by the service `node`, on its page in
+ * Settings → Nodes: only the second press does it, the engine then lists
  * the node no more, and Screen has nothing left to preview.
  */
 async function revokeNode(page, env, id, node, rfb) {
@@ -2956,34 +2946,25 @@ async function revokeNode(page, env, id, node, rfb) {
   const settings = await openSettings(page);
   const nodes = await settings.show("Nodes");
   const entry = await visible(nodeEntry(nodes));
-  const details = await openNodeDialog(
-    page,
-    entry,
-    "Details",
-    "revoking the node",
-  );
-  const revoke = details.dialog.getByRole("button", {
+  const details = await openNodePage(page, entry, "revoking the node");
+  const revoke = details.shown.getByRole("button", {
     name: "Revoke",
     exact: true,
   });
-  const confirm = page.getByRole("dialog", { name: /^Revoke .+\?$/ });
   await revoke.click();
-  await visible(confirm);
-  await settled(confirm, "the node's revoke confirmation");
-  await axe(page, "the node's revoke confirmation");
-  await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
+  const confirm = await visible(
+    details.shown.getByRole("button", { name: "Confirm: Revoke", exact: true }),
+  );
+  await axe(page, "the node's page while it asks to revoke");
+  // It asks for a moment only, and anything else takes the question back.
+  await details.shown.getByText("Host name", { exact: true }).click();
   await gone(confirm);
-  await until("focus back on Revoke after Cancel", () => focused(revoke));
-  check(await listed(), "Cancel revoked the node");
+  check(await listed(), "a single press revoked the node");
   // Losing its access may end the node process.
   node.stopping = true;
-  await revoke.click();
-  await visible(confirm);
-  await confirm.getByRole("button", { name: "Revoke", exact: true }).click();
-  await gone(confirm);
-  // The details leave with the node. While they are open, the list under
-  // them has no role.
-  await gone(details.dialog, NODE_TIMEOUT_MS);
+  await pressTwice(details.shown, "Revoke");
+  // The page leaves with the node, back to the list.
+  await gone(details.shown, NODE_TIMEOUT_MS);
   await visible(nodes);
   await gone(entry, NODE_TIMEOUT_MS);
   await until(
@@ -3126,6 +3107,7 @@ const SETTINGS_SECTIONS = [
   "Integrations",
   "Nodes",
   "Devices",
+  "Issued links",
   "Channels",
   "Vault",
   "Members",
@@ -3177,57 +3159,49 @@ async function settingsTab(page) {
 function nodeEntry(nodes) {
   return nodes
     .getByRole("list", {
-      name: /^(?:Pending approval|Connected computers)$/u,
+      name: /^(?:Connected computers|Computers waiting for approval)$/u,
     })
     .first()
     .getByRole("listitem");
 }
 
-/** The title of the dialog each button of a node's entry opens. */
-const NODE_DIALOGS = {
-  Details: "Details",
-  "Edit access": "Edit access",
-  Review: "Review access",
-};
+/** What the entry of a node that is not approved says. */
+const NODE_WAITS = /New request|Asked to connect/u;
 
 /**
- * Opens a dialog of the node in `entry` with its `button`, from the keyboard
- * with `keyboard`. Returns the `dialog`, a sheet on a narrow screen, and its
- * `opener`.
+ * Opens the page of the node in `entry`, from the keyboard with `keyboard`.
+ * Returns the page `shown` and its `opener`.
  */
-async function openNodeDialog(
-  page,
-  entry,
-  button,
-  stage,
-  { keyboard = false } = {},
-) {
-  const disclosure = entry.getByRole("button", { expanded: false });
-  if ((await disclosure.count()) > 0) await disclosure.click();
-  const opener = await visible(
-    entry.getByRole("button", { name: button, exact: true }),
-  );
+async function openNodePage(page, entry, stage, { keyboard = false } = {}) {
+  const opener = await visible(entry.getByRole("button").first());
   if (keyboard) {
     await opener.focus();
     await page.keyboard.press("Enter");
   } else {
     await opener.click();
   }
-  const dialog = await visible(
-    page.getByRole("dialog", {
-      name: new RegExp(`^${NODE_DIALOGS[button]} · `, "u"),
-    }),
+  const shown = await visible(
+    page.locator('[data-slot="settings-detail-page"]'),
   );
-  await settled(dialog, `${stage}: ${button}`);
-  return { dialog, opener };
+  await animationsEnded(page.locator("html"), `${stage}: the node's page`);
+  return { shown, opener };
 }
 
-/** A node's dialog closed alone, leaving Settings with its button focused. */
-async function nodeDialogClosed({ dialog, opener }, stage) {
-  await gone(dialog);
-  await until(`${stage}: focus back on the node's button`, () =>
-    focused(opener),
+/** A node's page closed alone, leaving Settings with its row focused. */
+async function nodePageClosed({ shown, opener }, stage) {
+  await gone(shown);
+  await until(`${stage}: focus back on the node's row`, () => focused(opener));
+}
+
+/** Presses `name` in `scope`, which asks first, and then once more. */
+async function pressTwice(scope, name) {
+  await scope.getByRole("button", { name, exact: true }).click();
+  const confirm = await visible(
+    scope.getByRole("button", { name: `Confirm: ${name}`, exact: true }),
   );
+  // Sooner it would only be the end of a double click.
+  await sleep(300);
+  await confirm.click();
 }
 
 /** The badge beside Settings, there only while a node waits for approval. */
@@ -3316,62 +3290,49 @@ async function openPendingNodes(page, stage) {
 }
 
 /**
- * Approves the pending node on the Nodes page `nodes` from its review, saved
- * as the screenshot `shot`, with what it starts with, every scope and every
- * bot, and waits until it is approved, shows just that, and the badge is
+ * Approves the pending node on the Nodes page `nodes` on its own page, saved
+ * as the screenshot `shot`, with what it starts with, every permission and
+ * every bot, and waits until it is approved, shows just that, and the badge is
  * gone. Its entry offers the review but no approval.
  */
 async function approveNode(page, nodes, stage, shots, shot) {
   const entry = nodeEntry(nodes);
-  await visible(entry.getByText("Pending approval", { exact: true }));
-  await visible(
-    entry.getByRole("button", {
-      name: /Pending approval/u,
-    }),
-  );
+  await visible(entry.getByText(NODE_WAITS));
   check(
     (await entry.getByRole("button", { name: "Approve node" }).count()) === 0,
     `${stage}: the node list approves without a review`,
   );
-  const { dialog } = await openNodeDialog(page, entry, "Review", stage);
+  const review = await openNodePage(page, entry, `${stage}: the review`);
   await assertNoHorizontalOverflow(page, `${stage}: the review`);
-  await assertDialogFits(dialog, `${stage}: the review`);
+  await assertDialogFits(review.shown, `${stage}: the review`);
   await axe(page, `${stage}: the review`);
   await screenshot(page, shots, shot);
-  const scopes = ["Shell", "Files", "Screen", "Browser", "MCP"];
-  for (const scope of scopes) {
+  for (const scope of ["Shell", "Files", "Screen", "Browser", "MCP"]) {
     check(
-      await dialog.getByRole("checkbox", { name: scope }).isChecked(),
+      await review.shown
+        .getByRole("switch", { name: scope, exact: true })
+        .isChecked(),
       `scope ${scope} is not preselected`,
     );
   }
-  check(
-    await dialog
-      .getByRole("group", { name: "Bot access", exact: true })
-      .getByRole("checkbox", { name: "All", exact: true })
-      .isChecked(),
-    "a new node does not start with every bot",
-  );
-  await dialog.getByRole("button", { name: "Approve node" }).click();
-  // Only the engine's own report of the grant closes the review.
-  await gone(dialog, NODE_TIMEOUT_MS);
-  await visible(entry.getByText("Approved", { exact: true }));
-  await axe(page, `${stage}: the approved node`);
-  await until(`${stage}: focus on Edit access after approving`, () =>
-    focused(entry.getByRole("button", { name: "Edit access", exact: true })),
-  );
-  const allowed = entry.getByRole("group", {
-    name: "Allowed scopes",
+  await visible(review.shown.getByText("All bots", { exact: true }));
+  const approve = review.shown.getByRole("button", {
+    name: "Approve node",
     exact: true,
   });
-  for (const scope of scopes) {
-    await visible(allowed.getByText(scope, { exact: true }));
-  }
-  await visible(
-    entry
-      .getByRole("group", { name: "Allowed bots", exact: true })
-      .getByText("All bots, including new ones", { exact: true }),
+  await approve.click();
+  // Only the engine's own report of the grant ends the review.
+  await gone(approve, NODE_TIMEOUT_MS);
+  await axe(page, `${stage}: the approved node`);
+  await until(`${stage}: focus on the page after approving`, () =>
+    review.shown.evaluate((element) =>
+      element.contains(element.ownerDocument.activeElement),
+    ),
   );
+  await page.keyboard.press("Escape");
+  // Its row is in the other list now, and still takes the focus.
+  await nodePageClosed(review, stage);
+  await visible(entry.getByText(/All bots use it/u));
   // Settings covers the badge, which is then hidden from the roles.
   await gone(
     page.getByRole("button", {
@@ -4678,11 +4639,12 @@ async function assertCompactSteps(bot, count, stage) {
  * levels as `assertEfforts` checks; the arrow keys walk its tabs, whose
  * names are never cut short, Access showing the Approval mode `approval`;
  * the AI accounts page, Integrations, the Nodes page (listing no node, or with `node` the
- * approved one, whose details and access open with Enter in dialogs that
- * Escape and Cancel close into the list, which Back then leaves), and the
+ * approved one, whose page opens with Enter and closes with Escape into the
+ * list, which Back then leaves), and the
  * paired devices with this one are shown, nothing revocable until this
  * device's details are opened with Enter, showing the full dates it last
- * connected and paired and its whole address, and closed again; Members
+ * connected and paired and its whole address, and closed again; no link is
+ * left to use; Members
  * offers an invitation to the owner; Notifications
  * offers alerts in this tab; Helper model is on Automatic, offering the
  * signed-in accounts of `steps` and no model; and Archived chats is empty.
@@ -4884,59 +4846,44 @@ async function checkSettings(
       `${label}: Nodes lists a node before one paired`,
     );
   } else {
-    // The list holds no removal and no form: each opens from the keyboard
-    // in a dialog of its own.
+    // The list holds no removal and no form: both are on the page of the
+    // node, which opens from the keyboard.
     const entry = await visible(nodeEntry(nodes));
-    await visible(entry.getByText("Approved", { exact: true }));
+    await visible(entry.getByText(/All bots use it/u));
     const removals = { name: /^(Withdraw|Revoke)/ };
     check(
       (await entry.getByRole("button", removals).count()) === 0 &&
-        (await entry.getByRole("checkbox").count()) === 0,
+        (await entry.getByRole("switch").count()) === 0,
       `${label}: the node list offers Withdraw, Revoke, or scopes to choose`,
     );
     const inList = () => new URL(page.url()).pathname === "/settings/nodes";
     const entries = await page.evaluate(() => globalThis.history.length);
-    const details = await openNodeDialog(page, entry, "Details", label, {
-      keyboard: true,
-    });
+    const details = await openNodePage(page, entry, label, { keyboard: true });
     await visible(
-      details.dialog.getByText("Online", { exact: true }),
+      details.shown.getByText("Online", { exact: true }),
       NODE_TIMEOUT_MS,
     );
     await countIs(
-      `${label}: Withdraw and Revoke in the details`,
-      details.dialog.getByRole("button", removals),
+      `${label}: Withdraw and Revoke on the page of a node`,
+      details.shown.getByRole("button", removals),
       2,
     );
-    await fits(`${label}: a node's details`, details.dialog);
-    await page.keyboard.press("Escape");
-    await nodeDialogClosed(details, `${label}: Escape in a node's details`);
-    check(inList(), `${label}: closed details stay in the address`);
-
-    const access = await openNodeDialog(page, entry, "Edit access", label, {
-      keyboard: true,
-    });
     check(
-      await access.dialog
-        .getByRole("button", { name: "Save access", exact: true })
-        .isDisabled(),
+      (await details.shown
+        .getByRole("button", { name: "Save", exact: true })
+        .count()) === 0,
       `${label}: unchanged access can be saved`,
     );
-    await fits(`${label}: a node's access`, access.dialog);
-    // The sheet of a phone has Close alone.
-    const leave = settings.narrow ? "Close" : "Cancel";
-    await access.dialog
-      .getByRole("button", { name: leave, exact: true })
-      .click();
-    await nodeDialogClosed(access, `${label}: ${leave} in a node's access`);
-    check(inList(), `${label}: a canceled form stays in the address`);
+    await fits(`${label}: a node's page`);
+    await page.keyboard.press("Escape");
+    await nodePageClosed(details, `${label}: Escape on a node's page`);
+    check(inList(), `${label}: a closed node stays in the address`);
 
-    // Desktop Settings and its nested dialogs never add browser entries.
+    // Settings never adds browser entries for a page that closed again.
     check(
       (await page.evaluate(() => globalThis.history.length)) === entries,
-      `${label}: node dialogs added browser history`,
+      `${label}: the page of a node added browser history`,
     );
-    check(inList(), `${label}: closing a node dialog left its list`);
   }
 
   const paired = await settings.show("Devices");
@@ -5004,6 +4951,10 @@ async function checkSettings(
   await fits(`${label}: Devices (open)`);
   await page.keyboard.press("Enter");
   await gone(mine.getByRole("button", { name: /^Revoke/ }));
+
+  const links = await settings.show("Issued links");
+  await visible(links.getByText("No usable links.", { exact: true }));
+  await fits(`${label}: Issued links`);
 
   const members = await settings.show("Members");
   await visible(

@@ -150,6 +150,12 @@ export function domainFixture(method: RpcMethod, options: FixtureOptions = {}) {
     case RpcMethod.NODE_SET_NAME:
       fixture = ["POST", `/api/nodes/${target}/name`];
       break;
+    case RpcMethod.NODE_UPDATE_STATUS:
+      fixture = ["GET", `/api/nodes/${target}/update`];
+      break;
+    case RpcMethod.NODE_UPDATE_START:
+      fixture = ["POST", `/api/nodes/${target}/update`];
+      break;
     case RpcMethod.NODE_BOT_IMPORT:
       fixture = ["POST", `/api/nodes/${target}/bot-import`];
       break;

@@ -1,8 +1,11 @@
 //! Notification text is a single line of human-readable Unicode, not HTML.
 
+use std::borrow::Cow;
+use std::fmt::Write as _;
 use std::sync::LazyLock;
 
-use pulldown_cmark::{Event, Options, Parser, TagEnd};
+use croffle_engine_core::text::chat_links;
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 
 use crate::chat::tree::NEW_CHAT;
@@ -43,10 +46,22 @@ pub(crate) fn named(title: &str) -> Option<&str> {
 /// Keep link labels, image alt text, inline code and code block contents,
 /// not their destinations, fences, language names or formatting markers.
 pub(crate) fn body(markdown: &str, fallback: &str) -> String {
+    rendered(markdown, &chat_links::titles(markdown), fallback)
+}
+
+/// A reply excerpt may end inside a token at its storage-sized input limit.
+/// Resolve that bounded source before Markdown parsing or display clipping.
+pub(super) fn prefix_body(markdown: &str, fallback: &str) -> String {
+    rendered(markdown, &chat_links::prefix(markdown), fallback)
+}
+
+/// `displayed` has already had its chat links rendered exactly once.
+fn rendered(source: &str, displayed: &str, fallback: &str) -> String {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH;
+    let markdown = literal_links(source, displayed, options);
     let mut line = Line::new(BODY);
-    for event in Parser::new_ext(markdown, options) {
+    for event in Parser::new_ext(&markdown, options) {
         match event {
             Event::Text(text) | Event::Code(text) => line.push(&text),
             Event::SoftBreak
@@ -73,6 +88,81 @@ pub(crate) fn body(markdown: &str, fallback: &str) -> String {
     }
 }
 
+/// Saved labels are plain text, even when they contain Markdown punctuation
+/// or begin with a space after `#`. Character references protect punctuation
+/// outside code; code already keeps it literal.
+fn literal_links<'a>(source: &str, displayed: &'a str, options: Options) -> Cow<'a, str> {
+    let tokens: Vec<_> = chat_links::tokens(source).map(|(range, _)| range).collect();
+    if tokens.is_empty() {
+        return Cow::Borrowed(displayed);
+    }
+    // Find surrounding code without letting a label's own backticks create
+    // code spans. Keep byte offsets identical to those of the raw source.
+    let mut markdown = String::with_capacity(source.len());
+    let mut end = 0;
+    for range in &tokens {
+        markdown.push_str(&source[end..range.start]);
+        markdown.extend(std::iter::repeat_n('x', range.len()));
+        end = range.end;
+    }
+    markdown.push_str(&source[end..]);
+    let mut code = false;
+    let mut codes = Vec::new();
+    for (event, range) in Parser::new_ext(&markdown, options).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => code = true,
+            Event::End(TagEnd::CodeBlock) => code = false,
+            Event::Code(_) => codes.push(range),
+            Event::Text(_) if code => codes.push(range),
+            _ => {}
+        }
+    }
+    markdown.clear();
+    let mut codes = codes.into_iter().peekable();
+    let (mut raw_end, mut shown_end) = (0, 0);
+    for range in tokens {
+        let start = shown_end + range.start - raw_end;
+        let token = &source[range.clone()];
+        let label = token.split_once(':').expect("valid chat link").1;
+        // Every '%' in a valid encoded label starts one three-byte escape.
+        // Size the already-decoded span without decoding it a second time.
+        let escaped = label.bytes().filter(|&byte| byte == b'%').count();
+        let end = start + label.len() - 2 * escaped;
+        markdown.push_str(&displayed[shown_end..start]);
+        let title = &displayed[start..end];
+        while codes.peek().is_some_and(|code| code.end <= range.start) {
+            codes.next();
+        }
+        if codes
+            .peek()
+            .is_some_and(|code| code.start <= range.start && code.end >= range.end)
+        {
+            markdown.push_str(title);
+        } else {
+            // An existing Markdown escape already protects the leading '#'.
+            // Do not let that backslash escape our generated '&' instead.
+            let quoted = source[..range.start]
+                .bytes()
+                .rev()
+                .take_while(|&byte| byte == b'\\')
+                .count()
+                % 2
+                != 0;
+            for (index, c) in title.chars().enumerate() {
+                if c.is_ascii_punctuation() && !(index == 0 && quoted) {
+                    write!(&mut markdown, "&#{};", u32::from(c)).expect("write string");
+                } else {
+                    markdown.push(c);
+                }
+            }
+        }
+        raw_end = range.end;
+        shown_end = end;
+    }
+    markdown.push_str(&displayed[shown_end..]);
+    Cow::Owned(markdown)
+}
+
 /// The body of a question someone may answer without opening its card: the
 /// card's title too, unless the question repeats it. `None` when it cannot
 /// say all of both: nothing may be cut off or taken for markup.
@@ -89,9 +179,10 @@ pub(super) fn question(card: &str, question: &str) -> Option<String> {
 
 /// The body of the plain text `source`, if it still says all of it.
 fn whole(source: &str) -> Option<String> {
+    let displayed = chat_links::titles(source);
     let mut line = Line::new(BODY + 1);
-    line.push(source);
-    let body = body(source, "");
+    line.push(&displayed);
+    let body = rendered(source, &displayed, "");
     (!body.is_empty() && line.text == body).then_some(body)
 }
 
@@ -199,6 +290,62 @@ mod tests {
             assert_eq!(of("Deploy", &lossy), None, "{lossy}");
             assert_eq!(of(&lossy, &lossy), None, "{lossy}");
         }
+    }
+
+    #[test]
+    fn chat_links_are_decoded_once_before_markdown_and_display_limits() {
+        assert_eq!(
+            body("See **#[42:제목]** and `#[7:%25%5B%5D%40%23]`.", ""),
+            "See #제목 and #%[]@#."
+        );
+        assert_eq!(
+            body("#[1:%23%5B2:Nested%5D] #[3:%2523]", ""),
+            "##[2:Nested] #%23"
+        );
+        assert_eq!(body("#[42: Heading *literal*]", ""), "# Heading *literal*");
+        assert_eq!(
+            body("`#[42: Heading *literal*]`", ""),
+            "# Heading *literal*"
+        );
+        assert_eq!(
+            body("```text\n#[42: Heading *literal*]\n```", ""),
+            "# Heading *literal*"
+        );
+        assert_eq!(body("#[42:use `code`]", ""), "#use `code`");
+        assert_eq!(body("**#[42:*literal*]**", ""), "#*literal*");
+        assert_eq!(body("#[42:A]#[43:*B*]", ""), "#A#*B*");
+        assert_eq!(body("#[42:`] #[43:*B*] `", ""), "#` #*B* `");
+        assert_eq!(body("#[42:&amp;]", ""), "#&amp;");
+        assert_eq!(body(r"\#[42:*literal*]", ""), "#*literal*");
+        assert_eq!(body(r"\\#[42:*literal*]", ""), r"\#*literal*");
+        let start = "가".repeat(BODY - 2);
+        assert_eq!(
+            body(&format!("{start}#[42:제목]"), ""),
+            format!("{start}#제")
+        );
+        assert_eq!(body("#[42:제목]", ""), "#제목");
+        for literal in ["#[01:Title]", "#[42:%23%20]", "#[42:bad\u{7}label]"] {
+            // Existing notification sanitization still removes controls, but
+            // cannot turn a malformed reference into a valid one.
+            assert_eq!(body(literal, ""), literal.replace('\u{7}', ""));
+        }
+    }
+
+    #[test]
+    fn quick_questions_measure_the_displayed_links_without_decoding_again() {
+        let label = "가".repeat(BODY - 1);
+        let token = format!("#[42:{label}]");
+        assert_eq!(question(&token, &token), Some(format!("#{label}")));
+        assert_eq!(
+            question("#[1:%23%5B2:Nested%5D]", "#[1:%23%5B2:Nested%5D]"),
+            Some("##[2:Nested]".to_owned())
+        );
+        assert_eq!(question("Trip", &format!("#[42:{label}]")), None);
+        let literal = "#[42: Heading *literal*]";
+        assert_eq!(
+            question(literal, literal),
+            Some("# Heading *literal*".to_owned())
+        );
     }
 
     #[test]

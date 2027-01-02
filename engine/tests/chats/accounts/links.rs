@@ -112,7 +112,7 @@ async fn deadlines_and_metadata_are_exact_and_validate_the_custom_instant() {
         assert_ne!(link["id"], issued["token"]);
         assert_eq!(
             list,
-            json!({"links":[{"id":link["id"],"kind":kind,"created_at_ms":issued["link"]["created_at_ms"],"expires_at_ms":at,"reusable":false,"use_count":0}]})
+            json!({"links":[{"id":link["id"],"kind":kind,"issued_by":owner.user,"created_at_ms":issued["link"]["created_at_ms"],"expires_at_ms":at,"reusable":false,"use_count":0}]})
         );
         owner.post(ACCOUNTS, &cancel(&issued)).await;
         assert_eq!(owner.get(LINKS).await["links"], json!([]));
@@ -229,7 +229,9 @@ async fn reusable_invitations_share_management_but_never_account_authority() {
     assert_eq!(pairing(addr, &signup(1, "replay")).await.status, 401);
     assert_eq!(sam.get(LINKS).await["links"], json!([]));
     assert_eq!(sam.write(ACCOUNTS, &cancel(&receipt)).await.status, 403);
-    assert_eq!(owner.get(LINKS).await["links"][0]["use_count"], 2);
+    let seen = &owner.get(LINKS).await["links"][0];
+    assert_eq!(seen["use_count"], 2);
+    assert_eq!(seen["issued_by"], json!(admin.user));
     let inviters: Vec<String> =
         sqlx::query_scalar("SELECT invited_by FROM croffle.users WHERE username IN ('sam','jane')")
             .fetch_all(&harness.pool)

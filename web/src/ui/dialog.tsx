@@ -1311,6 +1311,8 @@ type ImageDialogContentProps = Omit<
   src: string | undefined;
   alt: string;
   controls?: ReactNode;
+  /** Below the picture, such as a button about it; it takes its own room. */
+  footer?: ReactNode;
 };
 
 /**
@@ -1352,6 +1354,7 @@ function ImageDialogPanel({
   alt,
   children,
   controls,
+  footer,
   onKeyDown,
   ...props
 }: ImageDialogContentProps) {
@@ -1397,7 +1400,7 @@ function ImageDialogPanel({
     <Panel
       data-variant="image-preview"
       className="
-        absolute inset-0 z-modal text-monitor-foreground
+        absolute inset-0 z-modal flex flex-col text-monitor-foreground
         focus-visible:outline-none
       "
       onKeyDown={zoomByKey}
@@ -1410,91 +1413,103 @@ function ImageDialogPanel({
       }}
       {...props}
     >
-      {/* Beside the controls, not around them: a press that slides off one
+      <div className="relative min-h-0 flex-1">
+        {/* Beside the controls, not around them: a press that slides off one
           of them onto the picture does not close it either. */}
-      <div
-        {...stage}
-        className={cn(
-          `
-            absolute inset-0 flex touch-none items-center justify-center
-            overflow-clip select-none
-          `,
-          canZoomOut
-            ? `
-              cursor-grab
-              active:cursor-grabbing
-            `
-            : "cursor-pointer",
-        )}
-        onClick={(event) => {
-          if (!event.defaultPrevented) {
-            close.current?.click();
-          }
-        }}
-      >
-        {children}
-        {src === undefined ? null : (
-          <img
-            key={src}
-            ref={image}
-            src={src}
-            alt={alt}
-            draggable={false}
-            className="image-fit"
-          />
-        )}
-      </div>
-      <div
-        className="
-          pointer-events-none absolute inset-0 flex items-center justify-center
-          edge-top edge-right edge-left
-          *:pointer-events-auto
-        "
-      >
-        {controls}
-        {/* Close comes first for the keyboard, and stands in the corner. */}
         <div
-          className="
-            absolute top-4 right-4 flex flex-row-reverse gap-1
-            pointer-coarse:top-2 pointer-coarse:right-2
-          "
+          {...stage}
+          className={cn(
+            `
+              absolute inset-0 flex touch-none items-center justify-center
+              overflow-clip select-none
+            `,
+            canZoomOut
+              ? `
+                cursor-grab
+                active:cursor-grabbing
+              `
+              : "cursor-pointer",
+          )}
+          onClick={(event) => {
+            if (!event.defaultPrevented) {
+              close.current?.click();
+            }
+          }}
         >
-          <DialogPrimitive.Close ref={close} asChild>
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={t("common.close")}
-              className={cn(FLOATING)}
-            >
-              <XIcon aria-hidden="true" className="size-5" />
-            </Button>
-          </DialogPrimitive.Close>
+          {children}
           {src === undefined ? null : (
-            <>
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label={t("ui.zoomIn")}
-                aria-disabled={!canZoomIn || undefined}
-                onClick={zoomIn}
-                className={cn(FLOATING)}
-              >
-                <ZoomInIcon aria-hidden="true" className="size-5" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label={t("ui.zoomOut")}
-                aria-disabled={!canZoomOut || undefined}
-                onClick={zoomOut}
-                className={cn(FLOATING)}
-              >
-                <ZoomOutIcon aria-hidden="true" className="size-5" />
-              </Button>
-            </>
+            <img
+              key={src}
+              ref={image}
+              src={src}
+              alt={alt}
+              draggable={false}
+              className={cn(footer === undefined ? "image-fit" : "image-above")}
+            />
           )}
         </div>
+        <div
+          className="
+            pointer-events-none absolute inset-0 flex items-center
+            justify-center edge-top edge-right edge-left
+            *:pointer-events-auto
+          "
+        >
+          {controls}
+          {/* Close comes first for the keyboard, and stands in the corner. */}
+          <div
+            className="
+              absolute top-4 right-4 flex flex-row-reverse gap-1
+              pointer-coarse:top-2 pointer-coarse:right-2
+            "
+          >
+            <DialogPrimitive.Close ref={close} asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={t("common.close")}
+                className={cn(FLOATING)}
+              >
+                <XIcon aria-hidden="true" className="size-5" />
+              </Button>
+            </DialogPrimitive.Close>
+            {src === undefined ? null : (
+              <>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={t("ui.zoomIn")}
+                  aria-disabled={!canZoomIn || undefined}
+                  onClick={zoomIn}
+                  className={cn(FLOATING)}
+                >
+                  <ZoomInIcon aria-hidden="true" className="size-5" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={t("ui.zoomOut")}
+                  aria-disabled={!canZoomOut || undefined}
+                  onClick={zoomOut}
+                  className={cn(FLOATING)}
+                >
+                  <ZoomOutIcon aria-hidden="true" className="size-5" />
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
       </div>
+      {footer === undefined ? null : (
+        <div
+          className="
+            edge-right edge-left bg-surface-raised px-4 pt-4 safe-bottom
+            text-foreground
+          "
+        >
+          {footer}
+        </div>
+      )}
     </Panel>
   );
 }

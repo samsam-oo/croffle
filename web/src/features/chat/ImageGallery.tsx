@@ -25,6 +25,7 @@ export function ImageGallery({
   count,
   previews,
   linked = false,
+  small = false,
   onRetry,
   onQuickActions,
 }: {
@@ -37,6 +38,8 @@ export function ImageGallery({
   readonly previews?: readonly SentImage[] | undefined;
   /** Marks the message a link just opened. */
   readonly linked?: boolean;
+  /** As little tiles in a row, such as below an answered question. */
+  readonly small?: boolean;
   /** Told before one that could not be loaded is asked for again. */
   readonly onRetry?: (() => void) | undefined;
   /** For a message of images alone, whose menu each of them opens. */
@@ -65,7 +68,7 @@ export function ImageGallery({
   const imageOf = (index: number) =>
     own === undefined ? loaded.images.get(index) : own[index];
   const shownImage = imageOf(shown);
-  const alone = count === 1;
+  const alone = count === 1 && !small;
 
   return (
     <>
@@ -81,11 +84,13 @@ export function ImageGallery({
             max-w-full rounded-xl transition-shadow duration-300
             focus-visible:outline-none
           `,
-          alone
-            ? "flex"
-            : count === 2 || count === 4
-              ? "grid image-grid grid-cols-2 gap-1"
-              : "grid image-grid grid-cols-3 gap-1",
+          small
+            ? "flex flex-wrap gap-2"
+            : alone
+              ? "flex"
+              : count === 2 || count === 4
+                ? "grid image-grid grid-cols-2 gap-1"
+                : "grid image-grid grid-cols-3 gap-1",
           linked && "ring-2 ring-primary ring-offset-2 ring-offset-background",
         )}
       >
@@ -98,7 +103,11 @@ export function ImageGallery({
                   flex aspect-square flex-col items-center justify-center gap-1
                   text-xs
                 `,
-                alone ? "image-alone max-w-full" : "w-full",
+                small
+                  ? "picture-tile"
+                  : alone
+                    ? "image-alone max-w-full"
+                    : "w-full",
               )}
             >
               <Missing failed={image === null} />
@@ -133,7 +142,7 @@ export function ImageGallery({
               }}
               className={cn(
                 "relative overflow-hidden rounded-xl bg-muted p-0",
-                alone ? "max-w-full" : "w-full",
+                small || alone ? "max-w-full" : "w-full",
               )}
             >
               {image === null || image === undefined ? (
@@ -143,9 +152,11 @@ export function ImageGallery({
                   image={image}
                   className={cn(
                     "object-cover",
-                    alone
-                      ? "image-alone max-w-full min-w-24"
-                      : "aspect-square w-full",
+                    small
+                      ? "picture-tile"
+                      : alone
+                        ? "image-alone max-w-full min-w-24"
+                        : "aspect-square w-full",
                   )}
                 >
                   {missing}

@@ -2459,6 +2459,31 @@
   }
 }
 
+/* The same above a footer of the dialog, which is about 9rem high. */
+@utility image-above {
+  max-width: min(80vw, 60rem);
+  max-height: calc((var(--viewport-height) - 11rem) * 0.9);
+
+  @media (width < 40rem) {
+    max-width: 100vw;
+  }
+}
+
+/* One in a question card, and a small one beside an option or an answer. */
+@utility picture-large {
+  height: 12rem;
+}
+
+@utility picture-tile {
+  width: 3.5rem;
+  height: 3.5rem;
+}
+
+/* A row of pictures; the next one in sight and a count tell that it scrolls. */
+@utility pictures-row {
+  scrollbar-width: none;
+}
+
 /* A <summary> that draws its own chevron: no browser disclosure marker. */
 @utility disclosure {
   list-style: none;

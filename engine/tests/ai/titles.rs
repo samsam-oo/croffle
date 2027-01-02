@@ -282,6 +282,59 @@ async fn pair(auth: &Auth, host: u8) -> (i64, String) {
     (device.id, device.key)
 }
 
+/// Derived list titles and latest-message previews render the stored label
+/// before their cut, without changing the message or a saved literal title.
+#[tokio::test(flavor = "multi_thread")]
+async fn derived_titles_and_latest_previews_render_links_but_keep_saved_text() {
+    use croffle_engine::chat::tree::latest;
+
+    let env = Env::start().await;
+    env.post("/api/chat/auto-organize", &json!({"enabled": false}))
+        .await;
+    let padding = "가".repeat(76);
+    for (raw, title, preview) in [
+        (
+            format!("{padding}#[42:선택%40봇%23제목] 끝"),
+            format!("{padding}#선택@"),
+            format!("{padding}#선택@봇#제목 끝"),
+        ),
+        (
+            "#[1:%23%5B2:literal%5D]".to_owned(),
+            "##[2:literal]".to_owned(),
+            "##[2:literal]".to_owned(),
+        ),
+        (
+            "#[42:a\nb] #[01:invalid] #[42:unfinished".to_owned(),
+            "#[42:a b] #[01:invalid] #[42:unfinished".to_owned(),
+            "#[42:a b] #[01:invalid] #[42:unfinished".to_owned(),
+        ),
+    ] {
+        let chat = env.new_chat(&[], "New chat").await;
+        env.say(chat, &raw).await;
+        assert_eq!(env.title(chat).await, title);
+        let (cursor, stored): (i64, String) = sqlx::query_as(
+            "SELECT cursor, text FROM croffle.events \
+             WHERE session_id = $1 AND kind = 'user' ORDER BY cursor LIMIT 1",
+        )
+        .bind(chat)
+        .fetch_one(&env.pool)
+        .await
+        .expect("stored opening");
+        assert_eq!(stored, raw);
+        let mut tx = env.pool.begin().await.expect("snapshot");
+        let latest = latest::load(&mut tx, Some(&[chat]), cursor, false)
+            .await
+            .expect("latest user message");
+        let message =
+            serde_json::to_value(latest.get(&chat).expect("listed message")).expect("message JSON");
+        assert_eq!(message["text"], preview);
+    }
+    let literal = "#[42:저장한 제목]";
+    let chat = env.new_chat(&[], literal).await;
+    assert_eq!(env.title(chat).await, literal);
+    env.finish().await;
+}
+
 /// A direct chat is named while its first reply still runs and a group
 /// after its replies, from the message without its mentions; each change
 /// is one `chat_tree` event, and later messages ask for nothing.

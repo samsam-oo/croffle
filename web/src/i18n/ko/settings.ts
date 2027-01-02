@@ -48,6 +48,7 @@ export default {
   "settings.page.server": "서버",
   "settings.page.nodes": "노드",
   "settings.page.devices": "기기",
+  "settings.page.links": "링크 발급내역",
   "settings.page.channels": "채널",
   "settings.page.members": "멤버",
   "settings.page.federation": "서버 간 연결",
@@ -165,16 +166,35 @@ export default {
   "settings.devices.offline":
     "다른 기기를 연결하려면 엔진에 다시 연결해 주세요.",
   "settings.devices.unavailable": "지금은 다른 기기를 연결할 수 없어요.",
-  "settings.devices.pair": "다른 기기 연결",
-  "settings.devices.pairing": "링크 만드는 중…",
-  "settings.devices.limited":
-    "연결 링크를 만들지 못했어요. 잠시 뒤 다시 시도해 주세요.",
-  "settings.devices.failed": "연결 링크를 만들지 못했어요. 다시 시도해 주세요.",
-  "settings.devices.link": "나만 쓰는 QR 코드와 링크",
-  "settings.devices.link.hint": "다른 기기에서 내 계정으로 로그인하세요.",
-  "settings.members.invite": "멤버 초대",
-  "settings.members.invite.hint":
-    "이 서버에 참여할 수 있는 일회용 링크를 공유하세요.",
+  "settings.links.usable": "사용 가능한 링크",
+  "settings.links.all": "발급내역",
+  "settings.links.more": "{count}개 더 보기",
+  "settings.links.showMore": "더 보기",
+  "settings.links.none": "사용 가능한 링크가 없어요.",
+  "settings.links.hint":
+    "주소는 만들 때만 볼 수 있어요. 잃어버렸다면 취소하고 새로 만드세요.",
+  "settings.links.failed": "링크를 불러오지 못했어요.",
+  "settings.links.device": "기기 연결 링크",
+  "settings.links.invite": "초대 링크",
+  "settings.links.created": "{time} 발급",
+  "settings.links.createdBy": "{name} · {time} 발급",
+  "settings.links.expires": "{time} 만료",
+  "settings.links.expiresUsed": "{expiry} · {count}번 사용",
+  "settings.links.cancel": "취소",
+  "settings.links.cancelOf": "{time}에 발급한 {link} 취소",
+  "settings.links.cancel.device": "이 기기 연결 링크를 취소할까요?",
+  "settings.links.cancel.invite": "이 초대 링크를 취소할까요?",
+  "settings.links.cancel.device.detail": "이 링크로 더는 로그인할 수 없어요.",
+  "settings.links.cancel.invite.detail":
+    "이 링크로 더는 계정을 만들 수 없어요.",
+  "settings.links.cancel.device.kept":
+    "이 링크로 더는 로그인할 수 없어요. 이미 연결한 기기는 그대로예요.",
+  "settings.links.cancel.invite.kept":
+    "이 링크로 더는 계정을 만들 수 없어요. 이미 만든 계정은 그대로예요.",
+  "settings.links.cancel.confirm": "링크 취소",
+  "settings.links.cancel.failed":
+    "링크를 취소하지 못했어요. 다시 시도해 주세요.",
+  "settings.links.cancelled": "링크를 취소했어요.",
   "settings.members.empty": "아직 다른 멤버가 없어요.",
   "settings.members.suspended": "정지됨",
   "settings.members.manage": "관리",

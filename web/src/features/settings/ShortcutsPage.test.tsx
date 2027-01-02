@@ -11,7 +11,7 @@ import {
   shortcutLabel,
   type Shortcut,
 } from "../../ui";
-import type { NodesEngine } from "./NodesPage";
+import type { NodesEngine } from "./nodeEntries";
 import { SettingsDialog } from "./SettingsDialog";
 import { useNotifications } from "./useNotifications";
 import { useTelemetry } from "./useTelemetry";

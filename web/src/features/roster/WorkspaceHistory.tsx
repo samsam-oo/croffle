@@ -24,6 +24,7 @@ const SETTINGS: Readonly<Record<string, PlainKey>> = {
   server: "settings.page.server",
   nodes: "settings.page.nodes",
   devices: "settings.page.devices",
+  links: "settings.page.links",
   federation: "settings.page.federation",
   channels: "settings.page.channels",
   members: "settings.page.members",

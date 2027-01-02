@@ -15,6 +15,7 @@
 //! leaves out because it does not match is not `partial`; what is hidden
 //! always is, whether or not it would have matched.
 
+use std::borrow::Cow;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
@@ -27,6 +28,7 @@ use super::policy::{self, Incoming};
 use super::registry::{self, Connection};
 use super::{discord, fit, slack};
 use crate::json::Unique;
+use crate::text::chat_links;
 use crate::{Fault, guard};
 
 #[cfg(test)]
@@ -477,6 +479,15 @@ fn readable(
 /// `text` within [`MAX_TEXT_BYTES`] and [`MAX_ESCAPED_BYTES`], and whether
 /// it was cut.
 fn excerpt(text: String) -> (String, bool) {
+    let text = match chat_links::titles(&text) {
+        Cow::Borrowed(_) => text,
+        Cow::Owned(shown) => {
+            if guard::check(&shown).is_err() {
+                return (guard::WITHHELD.to_owned(), true);
+            }
+            shown
+        }
+    };
     let (mut kept, mut escaped) = (0, 0);
     let over = text.char_indices().any(|(start, c)| {
         let end = start + c.len_utf8();

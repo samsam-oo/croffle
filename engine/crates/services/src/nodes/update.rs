@@ -208,6 +208,18 @@ impl Hub {
         }
     }
 
+    /// Whether the connected node told its version, so that a newer one is news
+    /// even for a node that only its own computer can update.
+    fn update_reported(&self, node: i64) -> bool {
+        let table = self.table();
+        table.links.get(&node).is_some_and(|link| {
+            table
+                .updates
+                .get(&node)
+                .is_some_and(|tracked| tracked.conn == link.conn)
+        })
+    }
+
     fn update_capable(&self, node: i64) -> bool {
         let table = self.table();
         table.links.get(&node).is_some_and(|link| {
@@ -299,7 +311,7 @@ pub async fn status(
         let Path(node) = node.map_err(|_| Fault::Invalid)?;
         authorized(&state, device, node).await?;
         let busy = stored_busy(&state.pool, node).await?;
-        let (release, error) = if state.nodes.update_capable(node) {
+        let (release, error) = if state.nodes.update_reported(node) {
             super::releases::latest().await
         } else {
             (None, String::new())

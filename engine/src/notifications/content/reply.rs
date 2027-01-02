@@ -48,7 +48,11 @@ pub(crate) fn said(reply: &Reply, caption: Option<&str>, language: Language) -> 
     {
         return text::body(caption, language.texts().image);
     }
-    text::body(reply.text(), language.texts().reply_finished)
+    if reply.text().len() >= croffle_proto::MAX_CHAT_TEXT_BYTES {
+        text::prefix_body(reply.text(), language.texts().reply_finished)
+    } else {
+        text::body(reply.text(), language.texts().reply_finished)
+    }
 }
 
 #[cfg(test)]
@@ -87,6 +91,30 @@ mod tests {
         reply.event("assistant_part", ".\nThe");
         reply.event("assistant", " answer.");
         assert_eq!(said(&reply, None, Language::En), "The answer.");
+    }
+
+    #[test]
+    fn chat_links_can_span_storage_parts_but_not_leak_a_cut_token() {
+        let mut reply = Reply::default();
+        reply.event("assistant_part", "**#[42:선택");
+        reply.event("assistant", "한 제목]**");
+        assert_eq!(said(&reply, None, Language::En), "#선택한 제목");
+
+        // Whitespace consumes the bounded source, not the display limit.
+        let size = croffle_proto::MAX_CHAT_TEXT_BYTES;
+        let preamble = format!("Ready{}", " ".repeat(size - "Ready".len() - 5));
+        let mut reply = Reply::default();
+        reply.event("assistant_part", &preamble);
+        reply.event("assistant", "#[42:제목]");
+        assert_eq!(said(&reply, None, Language::En), "Ready");
+
+        let mut reply = Reply::default();
+        reply.event("assistant", "Ready #[42:unfinished");
+        assert_eq!(said(&reply, None, Language::En), "Ready #[42:unfinished");
+        assert_eq!(
+            said(&Reply::default(), Some("#[42:%2523]"), Language::En),
+            "#%23"
+        );
     }
 
     #[test]

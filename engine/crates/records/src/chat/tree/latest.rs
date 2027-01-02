@@ -24,6 +24,7 @@ use super::Chat;
 use crate::chat::reply::{self, Reply};
 use crate::chat::room;
 use crate::events::posts;
+use crate::text::chat_links;
 use crate::{Fault, risk};
 
 /// The newest post that people see in each chat with friends, up to `$3`, of
@@ -35,13 +36,11 @@ use crate::{Fault, risk};
 /// of an index but a filter over the whole room.
 const POSTS: &str = concat!(
     "SELECT s.id AS chat, m.cursor, m.author, m.author_bot, m.text, m.created_at_ms AS at, \
-         m.image_count, m.file_count \
+         m.image_count, m.file_count, m.clipped \
      FROM croffle.chat_sessions s CROSS JOIN LATERAL ( \
          SELECT e.cursor, e.author, e.author_bot, e.created_at_ms, \
              nullif(f.image_count, 0) AS image_count, nullif(f.file_count, 0) AS file_count, \
-             left(ltrim(coalesce(",
-    posts::edited!("s.id", "f.room_seq"),
-    ", e.text), E' \\t\\r\\n'), $1) AS text \
+             left(body.text, $1) AS text, char_length(left(body.text, $1 + 1)) > $1 AS clipped \
          FROM croffle.chat_events e CROSS JOIN LATERAL ( \
              SELECT * FROM ( \
                  SELECT b.room_seq, b.post, b.image_count, b.file_count \
@@ -51,7 +50,10 @@ const POSTS: &str = concat!(
                  ORDER BY b.room_seq DESC LIMIT CASE WHEN e.post ? 'batch' THEN 8 ELSE 1 END \
              ) b WHERE b.room_seq = e.room_seq OR b.post->>'batch' = e.post->>'batch' \
              ORDER BY b.room_seq LIMIT 1 \
-         ) f WHERE e.session_id = s.id AND e.room_seq > 0 AND e.cursor <= $3 AND ",
+         ) f CROSS JOIN LATERAL (SELECT ltrim(coalesce(",
+    posts::edited!("s.id", "f.room_seq"),
+    ", e.text), E' \\t\\r\\n') AS text) body \
+         WHERE e.session_id = s.id AND e.room_seq > 0 AND e.cursor <= $3 AND ",
     posts::shown!("e"),
     " ORDER BY e.room_seq DESC LIMIT 1 \
      ) m WHERE s.room IS NOT NULL AND NOT s.channel_only AND ($2::bigint[] IS NULL OR s.id = ANY($2))",
@@ -59,9 +61,10 @@ const POSTS: &str = concat!(
 
 /// Longest `text` of a message in the list, in characters.
 const MAX_CHARS: usize = 120;
-/// Characters read of a message, leading whitespace aside: more than are
-/// shown, since runs of whitespace become one space.
-const READ_CHARS: i32 = 480;
+/// Bounded source characters: a 19-digit ID with one escaped label scalar
+/// expands by at most 13 raw characters per displayed character. Leave a
+/// full token of lookahead, also allowing whitespace to collapse.
+const READ_CHARS: i32 = (MAX_CHARS * 13 + chat_links::MAX_TOKEN_CHARS) as i32;
 
 /// The latest message of every listed chat that has one, by chat, with its
 /// first `$1` characters. A `user` message that may be a node action comes
@@ -76,7 +79,7 @@ const READ_CHARS: i32 = 480;
 const LATEST: &str = "\
     SELECT s.id AS chat, s.bot_id AS lead, s.members, \
         m.cursor, m.kind, m.bot_id, m.actor_id, m.created_at_ms, m.text, \
-        m.image_count, m.file_count \
+        m.image_count, m.file_count, m.clipped \
     FROM croffle.sessions s \
     CROSS JOIN LATERAL ( \
         SELECT e.cursor, CASE WHEN e.kind IN ('user', 'import_user') THEN 'user' \
@@ -84,7 +87,9 @@ const LATEST: &str = "\
             e.bot_id, e.actor_id, e.created_at_ms, nullif(e.image_count, 0) AS image_count, \
             nullif(e.file_count, 0) AS file_count, \
             CASE WHEN e.kind = 'user' AND e.text ~ '/(run|read|write|computer)' THEN e.text \
-                ELSE coalesce(head.text, '') END AS text \
+                ELSE coalesce(head.text, '') END AS text, \
+            CASE WHEN e.kind = 'user' AND e.text ~ '/(run|read|write|computer)' THEN false \
+                ELSE coalesce(head.clipped, false) END AS clipped \
         FROM croffle.events e \
         CROSS JOIN LATERAL ( \
             SELECT coalesce(max(b.cursor), 0) AS cursor FROM ( \
@@ -95,7 +100,8 @@ const LATEST: &str = "\
             ) b \
         ) before \
         LEFT JOIN LATERAL ( \
-            SELECT left(ltrim(p.text, E' \\t\\r\\n'), $1) AS text \
+            SELECT left(ltrim(p.text, E' \\t\\r\\n'), $1) AS text, \
+                char_length(left(ltrim(p.text, E' \\t\\r\\n'), $1 + 1)) > $1 AS clipped \
             FROM croffle.events p \
             WHERE p.session_id = s.id AND p.cursor <= e.cursor AND p.cursor > before.cursor \
                 AND ltrim(p.text, E' \\t\\r\\n') <> '' \
@@ -201,6 +207,8 @@ pub struct Message {
 pub struct Post {
     #[serde(skip)]
     chat: i64,
+    #[serde(skip)]
+    clipped: bool,
     cursor: i64,
     author: String,
     /// Zero for the person.
@@ -232,6 +240,7 @@ struct Row {
     actor_id: i64,
     created_at_ms: i64,
     text: String,
+    clipped: bool,
     image_count: Option<i32>,
     file_count: Option<i32>,
 }
@@ -278,16 +287,19 @@ pub async fn load(
     let split = split(tx, &rows).await?;
     let mut messages = HashMap::with_capacity(rows.len());
     for row in rows {
-        let shown = if row.kind == "user" {
-            without_arguments(&row.text, row.lead, &row.members, &names)
+        let (shown, clipped) = if row.kind == "user" {
+            let shown = without_arguments(&row.text, row.lead, &row.members, &names);
+            (shown, row.clipped && shown.len() == row.text.len())
+        } else if let Some(text) = split
+            .get(&row.cursor)
+            .map(Reply::text)
+            .filter(|text| !text.is_empty())
+        {
+            (text, false)
         } else {
-            split
-                .get(&row.cursor)
-                .map(Reply::text)
-                .filter(|text| !text.is_empty())
-                .unwrap_or(&row.text)
+            (row.text.as_str(), row.clipped)
         };
-        let text = one_line(shown, MAX_CHARS);
+        let text = preview(shown, clipped);
         if !text.is_empty() || row.image_count.is_some() || row.file_count.is_some() {
             messages.insert(
                 row.chat,
@@ -312,7 +324,7 @@ pub async fn load(
             .fetch_all(&mut **tx)
             .await?;
         messages.extend(posts.into_iter().map(|mut post| {
-            post.text = one_line(&post.text, MAX_CHARS);
+            post.text = preview(&post.text, post.clipped);
             (post.chat, Last::Post(post))
         }));
     }
@@ -402,6 +414,21 @@ fn without_arguments<'a>(
     &text[..text.len() - command.len() + verb]
 }
 
+/// Render one raw source once, before the visible cut. Complete malformed
+/// forms remain literal; only an actually clipped source drops its tail.
+fn preview(text: &str, clipped: bool) -> String {
+    let end = text
+        .char_indices()
+        .nth(READ_CHARS as usize)
+        .map_or(text.len(), |(at, _)| at);
+    let shown = if clipped || end < text.len() {
+        chat_links::prefix(&text[..end])
+    } else {
+        chat_links::titles(text)
+    };
+    one_line(&shown, MAX_CHARS)
+}
+
 /// The first `limit` characters of `text`, each run of whitespace and
 /// control characters read as one space, without any at either end.
 pub fn one_line(text: &str, limit: usize) -> String {
@@ -452,6 +479,22 @@ mod tests {
     }
 
     #[test]
+    fn previews_decode_once_before_cutting_and_keep_complete_invalid_forms() {
+        let raw = format!("{}#[42:제목%40봇%23] tail", "가".repeat(MAX_CHARS - 3));
+        assert_eq!(
+            preview(&raw, false),
+            format!("{}#제목", "가".repeat(MAX_CHARS - 3))
+        );
+        assert_eq!(preview("#[1:%23%5B2:literal%5D]", false), "##[2:literal]");
+        assert_eq!(preview("앞 #[42:unfinished", false), "앞 #[42:unfinished");
+        assert_eq!(preview("앞 #[42:unfinished", true), "앞");
+        assert_eq!(preview("#[42:a\nb] #[01:no]", false), "#[42:a b] #[01:no]");
+        let raw = "#[9223372036854775807:%40]".repeat(MAX_CHARS);
+        assert_eq!(preview(&raw, false), "#@".repeat(MAX_CHARS / 2));
+        assert_eq!(one_line("#[42:plain]", MAX_CHARS), "#[42:plain]");
+    }
+
+    #[test]
     fn a_line_is_cut_by_characters_and_never_blank_at_its_ends() {
         let line = |text: &str| one_line(text, MAX_CHARS);
         assert_eq!(line(" \n a\t\u{0}b\u{3000}\r\nc "), "a b c");
@@ -470,6 +513,7 @@ mod tests {
         let (direct, group): (&[i64], &[i64]) = (&[], &[1, 2]);
         for (text, members, shown) in [
             ("/run ls -la", direct, "/run"),
+            ("/run echo #[42:private%40bot]", direct, "/run"),
             (" /write@3 a/b\ncontents", direct, " /write@3"),
             ("/read\u{3000}notes.txt", direct, "/read"),
             ("/computer {\"action\":\"x\"}", direct, "/computer"),

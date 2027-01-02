@@ -261,6 +261,10 @@ and shows them is in [0444](adr/0444-choose-chats-with-a-number-sign.md).
   once and reject all other escapes or unescaped reserved characters.
   The raw closing `]` terminates the token. `#42`, headings, issue references
   and bot `@#42` are not this syntax; `@` inside a valid token never routes.
+  Engine-generated display text uses `#선택한 제목` from the selected label,
+  decoding its escapes once without a title lookup; cut previews do not expose
+  a partial valid token. Stored messages keep the original token. This display
+  projection adds no message or RPC field.
 - **Picker:** reuse `ChatTreeGet.chats` after `RpcSubscribe` with `rooms:true`
   (friend/group logs otherwise are absent). Exclude self, hidden, archived
   including archived ancestors, channel-only and connected-app chats; include
@@ -335,10 +339,11 @@ This is a contract, not a verification claim. See proposed [ADR 0414](adr/0414-p
   by default, `"1h"`, `"1d"`, `"7d"`, `"never"` or `"date"`). Only `"date"`
   requires and accepts `expires_at_ms`: Unix milliseconds for the chosen
   local date at 23:59, strictly in the future and at most 366 days ahead.
-  Returns `{token,link}`. Only this reply contains the bearer token.
+  Returns `{token,link}`, `link` as listed below. Only this reply contains the bearer token.
 - `LinksList` (223, no arguments) returns `{links:[link,...]}` newest first.
   A link has `id` (independent opaque 32-digit lowercase hex), `kind`
-  (`"device"` or `"invite"`), `created_at_ms`, `expires_at_ms` (null for
+  (`"device"` or `"invite"`), `issued_by` (account ID of whoever made it;
+  own account for a sign-in link), `created_at_ms`, `expires_at_ms` (null for
   never), `reusable` and `use_count`. Own account's sign-in links only,
   including ordinary operator device links. Owners and admins also see all
   usable invitations. No setup links, nodes, history, hashes or addresses.
@@ -419,8 +424,7 @@ The separate `cards` collection for room offers is unchanged.
 #### Card pictures and photo answers
 
 Proposed [ADR 0435](adr/0435-images-in-question-cards-and-photo-answers.md)
-records owner-approved H option A and the drafted backend contract. No
-photo picker, card picture layout or enlarged-view selection UI is added.
+records owner-approved H option A and the drafted contract.
 
 - **Prompt pictures.** `questions[].images` is an array of
   `{"image":0,"gallery":1}` references; `gallery` is optional and defaults
@@ -501,7 +505,8 @@ Active paired devices only, just like `AiAskingSet` with `forget: true`:
 ## Node daemon updates
 
 `NodeUpdateStatus` (220) and `NodeUpdateStart` (221) require a positive node
-`target`. They use ordinary authenticated `/rpc`; no new HTTP endpoint or UI.
+`target`. They use ordinary authenticated `/rpc`; no new HTTP endpoint. Settings
+shows them ([0434](adr/0434-nodes-on-the-devices-page-and-a-page-for-each.md)).
 Only an active, provisioned account with directory role `owner` or `admin`
 may use them, and only for an active node in its own workspace. A linked
 desktop node additionally belongs to its linked calling device. An ordinary
@@ -552,8 +557,10 @@ The engine looks up only
 `https://api.github.com/repos/samsam-oo/croffle/releases/latest`, shared across
 workspaces, with a 15-minute cache, conditional ETag revalidation, bounded
 one-MiB responses, single-flight requests and at least one-minute failure
-backoff (up to an hour for server retry/rate-limit hints). Incapable/offline
-nodes do not trigger a lookup. There is no force-refresh input. Availability
+backoff (up to an hour for server retry/rate-limit hints). Status looks it up for
+a connected node that reports its version, also one that cannot update itself,
+which then gets `latest_version` but never `available`. Offline and older nodes
+do not trigger a lookup. There is no force-refresh input. Availability
 requires uploaded, nonempty, bounded `croffle-node-{version}-{platform}` and
 `.sha256` companions at exact official GitHub release download URLs.
 Platforms are `linux-x86_64`, `linux-aarch64`, `macos-x86_64`, and

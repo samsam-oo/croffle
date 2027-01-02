@@ -1,4 +1,6 @@
 /** What a bot asks the user in a chat, as the engine sends it (`/api/asking`). */
+import type { SentImage } from "../../connection";
+import type { PictureRef } from "./pictures";
 
 export type Presentation =
   "quick_reply" | "choice_card" | "form" | "comparison" | "review" | "wizard";
@@ -20,7 +22,8 @@ export type QuestionType =
   | "file"
   | "color"
   | "location"
-  | "entity_select";
+  | "entity_select"
+  | "photo";
 
 export interface DateRange {
   readonly start: string;
@@ -37,12 +40,19 @@ export interface FileValue {
   readonly count?: number;
 }
 
+/** A photo for an answer, tellable from the same one added twice. */
+export interface Photo extends SentImage {
+  readonly id: number;
+}
+
 export interface Option {
   readonly id: string;
   readonly label: string;
   readonly description?: string;
   /** Index into the bot's gallery that `image_cursor` names. */
   readonly image?: number;
+  /** The message with its picture; older cards name it on the question. */
+  readonly image_cursor?: string;
   /** Rows of a comparison, by name. */
   readonly details?: Readonly<Record<string, string>>;
 }
@@ -66,6 +76,8 @@ export interface Question {
   readonly reason?: string;
   /** True unless given. */
   readonly required?: boolean;
+  /** Pictures of messages of the bot that the question is about. */
+  readonly images?: readonly PictureRef[];
   readonly options?: readonly Option[];
   /** The option the bot recommends, by ID. */
   readonly recommended?: string;
@@ -109,6 +121,10 @@ export type Answer =
       readonly state: "answered";
       readonly value: string | number | boolean | DateRange | FileValue;
     }
+  /** Photos still on this device; `answersToSend` names their uploads. */
+  | { readonly state: "answered"; readonly photos: readonly Photo[] }
+  /** What the engine gets for those. */
+  | { readonly state: "answered"; readonly image_ids: readonly string[] }
   | { readonly state: "delegated" }
   | { readonly state: "skipped" };
 

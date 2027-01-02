@@ -3,6 +3,8 @@
 //! closed since the event, and a live client can supply any cursor, not just
 //! a due one.
 
+use std::borrow::Cow;
+
 use crate::db::PgPool;
 use serde::Serialize;
 
@@ -64,6 +66,7 @@ const SOURCE: &str = concat!(
     "SELECT e.cursor, CASE WHEN s.channel_only THEN 0 ELSE s.id END AS session_id, \
            e.bot_id, t.cursor AS turn, b.name AS bot, \
            cardinality(s.members) = 0 AS direct, \
+           cardinality(s.members) = 0 AND s.title = $1 AS derived_title, \
            CASE WHEN $4 AND NOT s.channel_only THEN \
                CASE WHEN cardinality(s.members) > 0 THEN s.title ELSE ",
     tree::displayed_title!(),
@@ -135,6 +138,8 @@ pub(super) struct Source {
     bot: Option<String>,
     /// With one bot, not a group.
     direct: bool,
+    /// Only a direct chat's first-message fallback is display text.
+    derived_title: bool,
     /// The chat's title, never that of a channel's session.
     room: Option<String>,
     scheduled: bool,
@@ -256,12 +261,17 @@ impl Source {
 
     /// The chat's title as the app shows it before the bot: none for a
     /// direct chat without one of its own.
-    fn chat(&self, unnamed: &'static str) -> Option<&str> {
-        let title = self.room.as_deref()?;
+    fn chat(&self, unnamed: &'static str) -> Option<Cow<'_, str>> {
+        let raw = self.room.as_deref()?;
+        let title = if self.derived_title {
+            tree::display_title(raw)
+        } else {
+            Cow::Borrowed(raw)
+        };
         if self.direct {
-            text::named(title).filter(|title| *title != MAIN_CHAT)
+            (text::named(&title).is_some() && title != MAIN_CHAT).then_some(title)
         } else if title == tree::NEW_CHAT {
-            Some(unnamed)
+            Some(Cow::Borrowed(unnamed))
         } else {
             Some(title)
         }
@@ -283,7 +293,7 @@ impl Source {
         let scheduled = self.scheduled && matches!(matter, Matter::Reply);
         let title = text::title(
             self.bot.as_deref().unwrap_or_default(),
-            self.chat(texts.new_chat),
+            self.chat(texts.new_chat).as_deref(),
             match matter {
                 Matter::Reply => scheduled.then_some(texts.scheduled),
                 _ => Some(label),

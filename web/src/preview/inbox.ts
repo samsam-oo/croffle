@@ -1,6 +1,9 @@
-import type { AskRequest } from "../features/chat/asking/types";
+import type { Answers, AskRequest } from "../features/chat/asking/types";
 import type { Bot, ChatEvent, ChatRoom } from "../features/connection";
 import type { Item, Sender } from "../features/inbox/api";
+import { askedPrompt, askSummary, photoIds } from "./asks";
+import { accountLinks } from "./links";
+import { keep } from "./media";
 import { answerFriendCard, changeRoom, friendCards, roomHeads } from "./rooms";
 
 /**
@@ -59,7 +62,7 @@ function question(): AskRequest {
     bot_id: "2",
     turn: "1",
     expires_at_ms: LOADED + DAY,
-    prompt: {
+    prompt: askedPrompt() ?? {
       title: "When should the new email go out?",
       questions: [
         {
@@ -283,17 +286,23 @@ const user = (id: string, name: string, username: string) => ({
   status: "",
 });
 
+const takesPhotos = () =>
+  question().prompt.questions.some(({ type }) => type === "photo");
+
 function answer(body: string): Response {
   const { request_id: id, answers } = JSON.parse(body) as {
     request_id: string;
-    answers?: Readonly<Record<string, { readonly option?: string }>>;
+    answers?: Answers;
   };
   if (id !== ASK || !asking) {
     return Response.json({ error: "conflict" }, { status: 409 });
   }
   asking = false;
   const { prompt } = question();
-  const picked = answers?.["when"]?.option;
+  const when = answers?.["when"];
+  const picked =
+    when?.state === "answered" && "option" in when ? when.option : undefined;
+  const photos = photoIds(answers);
   const sessionId = BigInt(ASK_CHAT);
   demo?.add([
     {
@@ -301,15 +310,27 @@ function answer(body: string): Response {
       sessionId,
       text: JSON.stringify({
         request_id: ASK,
-        status: picked === undefined ? "cancelled" : "answered",
+        status: answers === undefined ? "cancelled" : "answered",
         title: prompt.title,
+        ...(photos.length === 0 ? {} : { image_count: photos.length }),
         summary:
+          askSummary(prompt, answers) ??
           prompt.questions[0]?.options?.find((option) => option.id === picked)
-            ?.label ?? "",
+            ?.label ??
+          "",
       }),
     },
     { kind: "assistant", sessionId, text: "Thanks, noted." },
   ]);
+  const closed = demo?.events().findLast(({ kind }) => kind === "ask_resolved");
+  if (closed !== undefined && photos.length > 0) {
+    keep(closed.cursor, {
+      imageIds: photos,
+      images: [],
+      fileIds: [],
+      files: [],
+    });
+  }
   return Response.json({ ok: true });
 }
 
@@ -333,7 +354,12 @@ export function inbox(
       return { ok: true };
     }
     case "GET /api/asking":
-      return { requests: asking ? [question()] : [], cards: friendCards() };
+      // A card with a photo question comes apart, as from the engine.
+      return {
+        requests: asking && !takesPhotos() ? [question()] : [],
+        photo_requests: asking && takesPhotos() ? [question()] : [],
+        cards: friendCards(),
+      };
     case "POST /api/asking":
       return answerFriendCard(sent)
         ? Response.json({ ok: true })
@@ -368,9 +394,15 @@ export function inbox(
     case "GET /api/accounts":
       return {
         me: { ...user(ME, "Alex", "alex"), role: "owner", suspended: false },
-        members: [],
-        can_invite: false,
+        members: [
+          { ...user(NOOR, "Noor", "noor"), role: "admin", suspended: false },
+        ],
+        can_invite: true,
       };
+    case "GET /api/links":
+      return accountLinks("list", ME, NOOR, sent);
+    case "POST /api/accounts":
+      return accountLinks("change", ME, NOOR, sent);
     case "GET /api/social":
       return {
         contacts: [

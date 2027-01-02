@@ -1,5 +1,7 @@
 //! What a text may hold wherever people read it.
 
+pub mod chat_links;
+
 /// Most bytes of document content in one `/doc` answer.
 pub const PAGE: usize = 16 * 1024;
 /// Most bytes of a structured answer to a tool call.

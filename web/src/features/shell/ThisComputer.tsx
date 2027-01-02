@@ -301,7 +301,7 @@ function AllowedBots({
 }
 
 /** Approval is distinct from whether the node is running. */
-export function NodeApproval({ pending }: { readonly pending: boolean }) {
+function NodeApproval({ pending }: { readonly pending: boolean }) {
   const Icon = pending ? Clock : ShieldCheck;
   return (
     <span
@@ -317,38 +317,6 @@ export function NodeApproval({ pending }: { readonly pending: boolean }) {
           : "shell.computer.approval.done",
       )}
     </span>
-  );
-}
-
-/** Label and value columns for nodes in the server list. */
-export function AccessGroup({
-  label,
-  name = label,
-  children,
-}: {
-  readonly label: string;
-  readonly name?: string;
-  readonly children: ReactNode;
-}) {
-  return (
-    <div
-      role="group"
-      aria-label={name}
-      className="
-        flex min-w-0 flex-col gap-1
-        sm:flex-row sm:gap-3
-      "
-    >
-      <span
-        className="
-          shrink-0 text-sm font-medium
-          sm:min-w-24
-        "
-      >
-        {label}
-      </span>
-      {children}
-    </div>
   );
 }
 

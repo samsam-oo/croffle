@@ -21,6 +21,48 @@ fn snippets_are_one_short_line() {
     assert!(long.starts_with("…가 가") && long.ends_with('…'));
 }
 
+#[test]
+fn snippets_decode_links_once_before_cutting() {
+    assert_eq!(
+        snippet("#[9223372036854775807:한%25%5B%5D%40%23]", false, false),
+        "#한%[]@#"
+    );
+    assert_eq!(snippet("#[42:%23%5B7:안%5D]", false, false), "##[7:안]");
+    let invalid = "#[0:안] #[42:안%2f] #[42:미완성";
+    assert_eq!(snippet(invalid, false, false), invalid);
+    assert_eq!(snippet("앞 #[42:미완성", false, true), "앞…");
+    assert_eq!(
+        snippet(&format!("{}#[42:가%25나]", "앞".repeat(199)), false, false),
+        format!("{}#…", "앞".repeat(199))
+    );
+}
+
+#[test]
+fn snippet_windows_recover_tokens_at_every_start_position() {
+    let token = format!("#[9223372036854775807:{}]", "%23".repeat(120));
+    assert_eq!(token.chars().count(), chat_links::MAX_TOKEN_CHARS);
+    let source = format!("{} {token} needle", "가".repeat(500));
+    let token_start = 501;
+    for inside in 1..token.chars().count() {
+        let start = token_start + inside;
+        let context = start.saturating_sub(chat_links::MAX_TOKEN_CHARS);
+        let lead = start - context;
+        let text: String = source
+            .chars()
+            .skip(context)
+            .take(SNIPPET_WINDOW as usize + lead)
+            .collect();
+        assert_eq!(
+            window(&text, lead as i32, context > 0, false),
+            format!("…{} needle", "#".repeat(121)),
+            "window starts {inside} characters into the token"
+        );
+    }
+    assert_eq!(window("#[42:제목] 뒤", 4, false, false), "#제목 뒤");
+    assert_eq!(window("평범한 앞 뒤", 4, false, false), "…앞 뒤");
+    assert_eq!(window("앞 #[42:잘린", 0, false, true), "앞…");
+}
+
 /// Every page of `q`, each of which reads `messages` first and then stops,
 /// and how many of them ended early.
 async fn pages(pool: &PgPool, q: &str, messages: i64) -> (Vec<Hit>, usize) {
@@ -105,6 +147,90 @@ async fn pages_that_end_early_miss_and_repeat_nothing() {
             assert_eq!(partial > 0, !looked_up && messages < 1000);
         }
     }
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn search_windows_hide_ids_without_changing_raw_word_matches() {
+    let db = Database::create().await;
+    let device = db.pair().await;
+    let bot: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.bots (name, created_by) VALUES ('Atlas', $1) RETURNING id",
+    )
+    .bind(device)
+    .fetch_one(&db.pool)
+    .await
+    .expect("add a bot");
+    let session: i64 =
+        sqlx::query_scalar("INSERT INTO croffle.sessions (bot_id) VALUES ($1) RETURNING id")
+            .bind(bot)
+            .fetch_one(&db.pool)
+            .await
+            .expect("add a chat");
+    let text = format!(
+        "{} #[9223372036854775807:{}] needle #[42:%23%5B7:안%5D]",
+        "가".repeat(500),
+        "%23".repeat(120)
+    );
+    let event = Events::new(db.pool.clone())
+        .append(
+            device,
+            v1::Event {
+                kind: "user".to_owned(),
+                bot_id: bot,
+                session_id: session,
+                text: text.clone(),
+                ..v1::Event::default()
+            },
+        )
+        .await
+        .expect("append");
+    let query = Query::new("needle", false).expect("a query");
+    let page = find(&db.pool, &query, i64::MAX, BUDGET)
+        .await
+        .expect("search");
+    assert_eq!(page.results[0].cursor, event.cursor);
+    assert_eq!(
+        page.results[0].snippet,
+        format!("…{} needle ##[7:안]", "#".repeat(121))
+    );
+    let query = Query::new("9223372036854775807", false).expect("a raw ID query");
+    let indexed = indexed(&db.pool, &query, &query.patterns, i64::MAX, 0)
+        .await
+        .expect("indexed raw search");
+    assert_eq!(indexed.len(), 1);
+    let hit = Hit::from(indexed.into_iter().next().expect("a hit"));
+    assert_eq!(hit.cursor, event.cursor);
+    assert!(!hit.snippet.contains("9223372036854775807"));
+    let stored: String = sqlx::query_scalar("SELECT text FROM croffle.events WHERE cursor = $1")
+        .bind(event.cursor)
+        .fetch_one(&db.pool)
+        .await
+        .expect("stored text");
+    assert_eq!(stored, text);
+    let clipped = format!(
+        "needle {}#[9223372036854775807:{}]",
+        " ".repeat(360),
+        "%23".repeat(120)
+    );
+    Events::new(db.pool.clone())
+        .append(
+            device,
+            v1::Event {
+                kind: "assistant".to_owned(),
+                bot_id: bot,
+                session_id: session,
+                text: clipped,
+                ..v1::Event::default()
+            },
+        )
+        .await
+        .expect("append clipped preview");
+    let query = Query::new("needle", false).expect("a query");
+    let page = find(&db.pool, &query, i64::MAX, BUDGET)
+        .await
+        .expect("search");
+    assert_eq!(page.results[0].snippet, "needle…");
     db.drop().await;
 }
 

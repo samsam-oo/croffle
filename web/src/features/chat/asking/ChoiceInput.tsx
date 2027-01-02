@@ -1,5 +1,11 @@
-import { ImageOff, LoaderCircle, Monitor } from "lucide-react";
-import { useId, useState, useSyncExternalStore, type ReactNode } from "react";
+import { ImageOff, LoaderCircle, Maximize2, Monitor } from "lucide-react";
+import {
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 
 import { t, useT } from "../../../i18n";
 import {
@@ -11,11 +17,11 @@ import {
   type ChoiceProps,
 } from "../../../ui";
 import { BotAvatar } from "../../bots/BotAvatar";
-import { useMessageImages } from "../images";
 import { PlainText } from "../PlainText";
 import { Thumbnail } from "../Thumbnail";
-import { Enlarge, ScreenPicture } from "./Picture";
+import { ScreenPicture } from "./Picture";
 import type { Option, Presentation, Question } from "./types";
+import { useOptionPictures, type OptionPictures } from "./useOptionPictures";
 import { picksOf, valueOf, type WidgetProps } from "./widget";
 
 /** More options than this get a search field. */
@@ -175,27 +181,17 @@ function ComparisonTable({
   );
 }
 
-/** Options with the pictures of the message they refer to. */
+/** Options as tiles under their pictures. */
 function ImageChoices({
-  question,
   options,
-  deviceKey,
+  pictures,
   choice,
 }: {
-  readonly question: Question;
   readonly options: readonly Option[];
-  readonly deviceKey: string;
+  readonly pictures: OptionPictures;
   readonly choice: RenderChoice;
 }) {
   const t = useT();
-  const { image_cursor: cursor } = question;
-  const count = Math.max(0, ...options.map(({ image = -1 }) => image + 1));
-  const { images, retry } = useMessageImages(
-    { key: deviceKey },
-    BigInt(cursor ?? 0),
-    count,
-    cursor !== undefined,
-  );
   return (
     <div
       className="
@@ -204,11 +200,8 @@ function ImageChoices({
       "
     >
       {options.map((option) => {
-        const { image } = option;
-        const shown =
-          image === undefined || cursor === undefined
-            ? null
-            : images.get(image);
+        const shown = pictures.imageOf(option);
+        const loaded = shown !== "none" && shown !== null;
         const missing = (
           <span
             className="
@@ -216,22 +209,20 @@ function ImageChoices({
               bg-surface-sunken text-muted-foreground
             "
           >
-            {shown === null ? (
-              <ImageOff aria-hidden="true" className="size-5" />
-            ) : (
+            {loaded ? (
               <LoaderCircle
                 aria-hidden="true"
                 className="size-5 sign-in-spinner"
               />
+            ) : (
+              <ImageOff aria-hidden="true" className="size-5" />
             )}
           </span>
         );
         return choice(option, {
           className: "justify-start",
           cover:
-            shown === null || shown === undefined ? (
-              missing
-            ) : (
+            loaded && shown !== undefined ? (
               <Thumbnail
                 decorative
                 image={shown}
@@ -242,19 +233,11 @@ function ImageChoices({
               >
                 {missing}
               </Thumbnail>
+            ) : (
+              missing
             ),
           overlay:
-            shown !== null && shown !== undefined ? (
-              <Enlarge
-                url={shown.url}
-                name={t("chatAsking.picture.of", { option: option.label })}
-                label={t("chatAsking.picture.openOf", {
-                  option: option.label,
-                })}
-              />
-            ) : shown === null &&
-              image !== undefined &&
-              cursor !== undefined ? (
+            shown === "none" || shown === undefined ? null : shown === null ? (
               <Button
                 variant="secondary"
                 size="sm"
@@ -263,12 +246,29 @@ function ImageChoices({
                 })}
                 className="absolute top-2 right-2"
                 onClick={() => {
-                  retry(image);
+                  pictures.press(option);
                 }}
               >
                 {t("chatAsking.retry")}
               </Button>
-            ) : null,
+            ) : (
+              <Button
+                variant="secondary"
+                size="icon"
+                data-picture-of={option.id}
+                aria-haspopup="dialog"
+                aria-label={t("chatAsking.picture.openOf", {
+                  option: option.label,
+                })}
+                title={t("chatAsking.picture.open")}
+                className="absolute top-2 right-2"
+                onClick={() => {
+                  pictures.press(option);
+                }}
+              >
+                <Maximize2 aria-hidden="true" className="size-4" />
+              </Button>
+            ),
         });
       })}
     </div>
@@ -362,6 +362,16 @@ export function ChoiceInput({
     }
   };
 
+  const area = useRef<HTMLDivElement>(null);
+  const pictures = useOptionPictures(
+    question,
+    options,
+    deviceKey,
+    area,
+    (id) => {
+      pick(id, true);
+    },
+  );
   const describe = (
     option: Option,
     rows: readonly string[],
@@ -386,6 +396,12 @@ export function ChoiceInput({
   const choice: RenderChoice = (option, extra) => (
     <Choice
       key={option.id}
+      {...(pictures.imageOf(option) === "none"
+        ? {}
+        : {
+            overlay: pictures.small(option),
+            className: "min-h-18 pr-16 pointer-coarse:min-h-18",
+          })}
       type={several ? "checkbox" : "radio"}
       name={group}
       value={option.id}
@@ -412,12 +428,7 @@ export function ChoiceInput({
   let list: ReactNode;
   if (type === "image_select") {
     list = (
-      <ImageChoices
-        question={question}
-        options={options}
-        deviceKey={deviceKey}
-        choice={choice}
-      />
+      <ImageChoices options={options} pictures={pictures} choice={choice} />
     );
   } else if (
     comparing &&
@@ -469,6 +480,7 @@ export function ChoiceInput({
 
   const choices = (
     <div
+      ref={area}
       // Several choices belong to the group around the question itself.
       {...(several
         ? {}
@@ -510,6 +522,7 @@ export function ChoiceInput({
         </>
       ) : null}
       {list}
+      {pictures.viewer}
     </div>
   );
 

@@ -31,7 +31,7 @@ use serde::Serialize;
 use sqlx::{PgConnection, Postgres, Transaction};
 
 use super::chain::{self, Step};
-use super::tree::{MAX_TITLE_CHARS, NEW_CHAT, activity, displayed_title};
+use super::tree::{MAX_TITLE_CHARS, NEW_CHAT, activity, display_title, displayed_title};
 use super::{due, event, private_chat, provenance};
 use crate::{Fault, events, guard};
 
@@ -117,7 +117,7 @@ macro_rules! chat {
         concat!(
             "s.id, nullif(",
             displayed_title!(),
-            ", $1) AS title, b.id AS bot, b.name"
+            ", $1) AS title, s.title = $1 AS derived_title, b.id AS bot, b.name"
         )
     };
 }
@@ -129,11 +129,23 @@ pub struct Chat {
     pub id: i64,
     /// `None` while the chat has no title yet.
     pub title: Option<String>,
+    derived_title: bool,
     pub bot: i64,
     pub name: String,
 }
 
 impl Chat {
+    /// Finish the displayed-title SQL sample before exposing or using it.
+    fn display(mut self) -> Self {
+        if self.derived_title
+            && let Some(title) = &mut self.title
+            && let std::borrow::Cow::Owned(shown) = display_title(title)
+        {
+            *title = shown;
+        }
+        self
+    }
+
     /// The event text of a notice `from` or `to` this chat. The title is left
     /// out where it would make the whole text look like a credential, which
     /// the event log refuses.
@@ -143,6 +155,7 @@ impl Chat {
             title,
             bot,
             name,
+            ..
         } = self;
         if let Some(title) = title {
             let title = serde_json::Value::from(title.as_str());
@@ -195,7 +208,10 @@ pub async fn chats(pool: &PgPool, session: i64, bot: i64) -> Result<Vec<Chat>, F
     .bind(bot)
     .bind(MAX_CHATS)
     .fetch_all(pool)
-    .await?)
+    .await?
+    .into_iter()
+    .map(Chat::display)
+    .collect())
 }
 
 /// A notice an AI turn wants to send.
@@ -248,7 +264,7 @@ pub async fn route(db: &mut PgConnection, draft: &Draft) -> Result<Route, Fault>
     .fetch_all(&mut *db)
     .await?;
     let (mut source, mut target) = (None, None);
-    for chat in chats {
+    for chat in chats.into_iter().map(Chat::display) {
         if chat.id == draft.target {
             target = Some(chat);
         } else {
@@ -418,7 +434,7 @@ pub async fn claim(
     .bind(sender)
     .fetch_optional(&mut **tx)
     .await?;
-    Ok(source.map(|source| due::Start {
+    Ok(source.map(Chat::display).map(|source| due::Start {
         device: pending.device,
         bot,
         kind: "notice",
@@ -487,6 +503,8 @@ struct Taken {
     chat_id: i64,
     #[serde(rename = "chat", skip_serializing_if = "Option::is_none")]
     title: Option<String>,
+    #[serde(skip)]
+    derived_title: bool,
     /// Minute in UTC.
     sent: String,
     text: String,
@@ -502,7 +520,7 @@ pub async fn prompt<'a>(
     session: i64,
     prompt: &'a str,
 ) -> Result<Cow<'a, str>, Fault> {
-    let taken: Vec<Taken> = sqlx::query_as(TAKE)
+    let mut taken: Vec<Taken> = sqlx::query_as(TAKE)
         .bind(NEW_CHAT)
         .bind(MAX_TITLE_CHARS as i32)
         .bind(session)
@@ -511,6 +529,13 @@ pub async fn prompt<'a>(
         .await?;
     if taken.is_empty() {
         return Ok(Cow::Borrowed(prompt));
+    }
+    for notice in &mut taken {
+        if notice.derived_title
+            && let Some(title) = &mut notice.title
+        {
+            *title = display_title(title).into_owned();
+        }
     }
     Ok(Cow::Owned(format!("{}{prompt}", block(&taken))))
 }
@@ -538,10 +563,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn derived_titles_show_labels_once_in_notices() {
+        let chat = Chat {
+            id: 7,
+            title: Some("#[1:%23%5B2:literal%5D]".to_owned()),
+            derived_title: true,
+            bot: 3,
+            name: "Scout".to_owned(),
+        }
+        .display();
+        assert_eq!(
+            chat.line("from", "It moved."),
+            "Notice from bot Scout (#3), chat \"##[2:literal]\" (#7):\n\nIt moved."
+        );
+        let literal = Chat {
+            title: Some("#[42:Explicit]".to_owned()),
+            derived_title: false,
+            ..chat
+        }
+        .display();
+        assert_eq!(literal.title.as_deref(), Some("#[42:Explicit]"));
+    }
+
+    #[test]
     fn a_title_that_would_read_as_a_credential_is_left_out() {
         let mut chat = Chat {
             id: 7,
             title: Some("Plan \"B\"".to_owned()),
+            derived_title: false,
             bot: 3,
             name: "Scout".to_owned(),
         };
