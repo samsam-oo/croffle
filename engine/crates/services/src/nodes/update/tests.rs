@@ -126,6 +126,7 @@ async fn node_update_rejects_unknown_status_stale_links_downgrades_and_database_
     let (frames, mut incoming) = mpsc::channel(8);
     let attached = hub.attach(7, ALL, ALL, frames);
     assert!(!hub.update_capable(7));
+    assert!(!hub.update_reported(7));
     assert_eq!(
         hub.update_status(7, attached.conn, r#"{"version":"1.0.5"}"#),
         Err(Fault::Invalid)
@@ -154,6 +155,29 @@ async fn node_update_rejects_unknown_status_stale_links_downgrades_and_database_
     );
     let stale = hub.update_view(7, Some(&release()), "release_unavailable".into());
     assert!(!stale.available);
+    assert!(incoming.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn node_update_tells_a_foreground_node_of_a_release_it_cannot_install() {
+    let hub = Hub::default();
+    let (frames, mut incoming) = mpsc::channel(4);
+    let attached = hub.attach(7, ALL, ALL, frames);
+    let mut foreground: Value =
+        serde_json::from_str(&status("1.0.5", "idle", false)).expect("status");
+    foreground["daemon"] = json!(false);
+    foreground["can_update"] = json!(false);
+    hub.update_status(7, attached.conn, &foreground.to_string())
+        .expect("status");
+    assert!(hub.update_reported(7));
+    assert!(!hub.update_capable(7));
+    let view = hub.update_view(7, Some(&release()), String::new());
+    assert_eq!(view.latest_version, "1.0.6");
+    assert!(!view.available);
+    assert_eq!(
+        hub.start_update(7, request(true), &release(), false),
+        Err(Fault::Conflict)
+    );
     assert!(incoming.try_recv().is_err());
 }
 
