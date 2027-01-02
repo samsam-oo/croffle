@@ -2,6 +2,7 @@
 //! and actors live only in the workspace of the account they authenticate.
 
 use sqlx::{PgConnection, PgExecutor, Postgres, Transaction};
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::accounts::Workspaces as _;
 use crate::auth::{Auth, Contact, Credentials};
@@ -12,6 +13,14 @@ use crate::{Fault, guard};
 pub(super) const MAX_USERS: i64 = 16;
 
 pub(super) type Tx = Transaction<'static, Postgres>;
+
+/// All operations that retain a connection while acquiring another share
+/// this budget. Three operations using at most three connections leave one
+/// of the ten pool connections free to release a lock they need.
+pub(crate) async fn connection_budget() -> Result<SemaphorePermit<'static>, Fault> {
+    static BUDGET: Semaphore = Semaphore::const_new(3);
+    BUDGET.acquire().await.map_err(|_| Fault::Unavailable)
+}
 
 pub(crate) fn username(input: &str) -> Result<String, Fault> {
     let input = input.trim();
@@ -47,9 +56,11 @@ pub(super) fn profile_error(err: sqlx::Error) -> Fault {
 pub(crate) struct Writer {
     control: Tx,
     member: Option<Tx>,
+    _budget: SemaphorePermit<'static>,
 }
 
 pub(crate) async fn writer(state: &AppState, device: i64) -> Result<Writer, Fault> {
+    let budget = connection_budget().await?;
     let mut local = state.pool.begin().await?;
     sqlx::query("SELECT id FROM croffle.devices WHERE id = $1 AND kind = 'device' FOR KEY SHARE")
         .bind(device)
@@ -57,7 +68,11 @@ pub(crate) async fn writer(state: &AppState, device: i64) -> Result<Writer, Faul
         .await?
         .ok_or(Fault::Unauthorized)?;
     let (control, member) = transactions(state, local).await?;
-    Ok(Writer { control, member })
+    Ok(Writer {
+        control,
+        member,
+        _budget: budget,
+    })
 }
 
 /// The original account's workspace and directory share one transaction.
@@ -259,6 +274,7 @@ pub(super) async fn join(
     }
     let live = accounts.live()?;
     let _setup = live.provisioning.lock().await;
+    let budget = connection_budget().await?;
     let mut tx = accounts.control().begin().await?;
     let id = stage(&mut tx, hash, &username, claim.as_ref()).await?;
     let workspace = accounts
@@ -325,6 +341,7 @@ pub(super) async fn join(
         let _pass = pass;
         let viewers = crate::changes::account_viewers(&mut tx, &id).await?;
         tx.commit().await?;
+        drop(budget);
         for participant in viewers {
             accounts.changed(&participant, croffle_proto::v1::RpcMethod::AccountsGet);
             if participant != id {
@@ -381,10 +398,6 @@ pub(super) async fn manage(
                 .execute(&mut *tx.control)
                 .await?;
             if value {
-                sqlx::query("DELETE FROM croffle.member_invites WHERE invited_by = $1")
-                    .bind(&user)
-                    .execute(&mut *tx.control)
-                    .await?;
                 // The locked directory row, not a caller-supplied scope, determines
                 // which workspace to clear. Resume must not resurrect any link.
                 if !primary {
@@ -404,6 +417,10 @@ pub(super) async fn manage(
                         .execute(&mut *tx.control)
                         .await?;
                 }
+                sqlx::query("DELETE FROM croffle.member_invites WHERE invited_by = $1")
+                    .bind(&user)
+                    .execute(&mut *tx.control)
+                    .await?;
             }
             // Losing the HTTP client during COMMIT must not leave a suspended
             // workspace with its workers still running.

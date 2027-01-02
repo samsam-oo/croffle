@@ -154,6 +154,45 @@ async fn a_bot_and_a_webhook_can_do_what_a_person_can() {
     live.db.drop().await;
 }
 
+/// The turn a person asked for keeps where it came from, yet starts as much as
+/// one in the app; only what no person asked for is bounded.
+#[tokio::test]
+async fn only_turns_no_person_asked_for_have_the_limits_of_a_chain() {
+    use crate::chat::chain;
+
+    let live = open().await;
+    for m in [
+        asked_as("1700000000.000601"),
+        by_bot("1700000000.000602"),
+        by_webhook("1700000000.000603"),
+    ] {
+        assert_eq!(live.process(&live.state, &m).await, Ok(()), "{}", m.id);
+    }
+    let turns: Vec<(i64, bool)> = sqlx::query_as(
+        "SELECT turn, person IS TRUE FROM croffle.turn_chains \
+         WHERE origin IS NOT NULL ORDER BY turn",
+    )
+    .fetch_all(&live.db.pool)
+    .await
+    .expect("turns with an origin");
+    assert_eq!(
+        turns.iter().map(|turn| turn.1).collect::<Vec<_>>(),
+        [true, false, false]
+    );
+    for (turn, person) in turns {
+        let expected = if person { Ok(()) } else { Err(Fault::Limited) };
+        let mut tx = live.db.pool.begin().await.expect("transaction");
+        assert_eq!(chain::check(&mut tx, turn, 25).await, expected);
+        let own = chain::own_schedules(&mut tx, turn, live.c.config.owner, 0).await;
+        assert_eq!(own, expected);
+        for _ in 0..24 {
+            assert_eq!(chain::extend(&mut tx, turn, 1).await, Ok(()));
+        }
+        assert_eq!(chain::extend(&mut tx, turn, 1).await, expected);
+    }
+    live.db.drop().await;
+}
+
 /// An event has the tools of the app but no place: what it tells anyone goes
 /// to a channel it names, and a picture without one is only mentioned.
 #[tokio::test]

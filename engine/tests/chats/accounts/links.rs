@@ -12,6 +12,65 @@ fn cancel(link: &Value) -> Value {
 }
 
 #[tokio::test]
+async fn member_links_read_uses_only_one_connection_at_a_time() {
+    use std::time::Duration;
+
+    let (harness, _home) = start().await;
+    let owner = Device::owner(&harness).await;
+    let member = owner.invite("member").await;
+    let mut reserved = Vec::new();
+    for _ in 0..9 {
+        reserved.push(harness.pool.begin().await.expect("reserve connection"));
+    }
+    let read = tokio::time::timeout(Duration::from_secs(1), member.read(LINKS)).await;
+    for tx in reserved {
+        tx.rollback().await.expect("release connection");
+    }
+    assert_eq!(
+        read.expect("read needs only the remaining connection")
+            .status,
+        200
+    );
+    finish(harness).await;
+}
+
+/// A member's change needs a second connection while it holds the first. Many
+/// at once must not all hold one and wait for another that none gives back.
+#[tokio::test]
+async fn many_member_changes_at_once_never_wait_for_each_others_connections() {
+    use std::time::Duration;
+
+    let (harness, _home) = start().await;
+    let owner = Device::owner(&harness).await;
+    let member = owner.invite("member").await;
+    let mut reserved = Vec::new();
+    for _ in 0..6 {
+        reserved.push(harness.pool.begin().await.expect("reserve connection"));
+    }
+    let header = format!("Authorization: Bearer {}", member.key);
+    for _ in 0..3 {
+        let mut calls = tokio::task::JoinSet::new();
+        for _ in 0..12 {
+            let (addr, header) = (member.addr, header.clone());
+            calls.spawn(async move {
+                let headers = [header.as_str(), "Content-Type: application/json"];
+                let body = r#"{"op":"pair"}"#;
+                crate::support::request_with_body(addr, "POST", ACCOUNTS, &headers, body)
+                    .await
+                    .status
+            });
+        }
+        // Waiting for a connection gives up only after five seconds.
+        let statuses = tokio::time::timeout(Duration::from_secs(4), calls.join_all()).await;
+        assert_eq!(statuses.expect("every change finishes"), [200; 12]);
+    }
+    for tx in reserved {
+        tx.rollback().await.expect("release connection");
+    }
+    finish(harness).await;
+}
+
+#[tokio::test]
 async fn deadlines_and_metadata_are_exact_and_validate_the_custom_instant() {
     let (harness, _home) = start().await;
     let owner = Device::owner(&harness).await;

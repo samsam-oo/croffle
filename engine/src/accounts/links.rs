@@ -96,21 +96,39 @@ pub(crate) async fn list(State(state): State<AppState>, headers: HeaderMap) -> R
 async fn snapshot(state: &AppState, headers: &HeaderMap) -> Result<Snapshot, Fault> {
     let device = api::device(state, headers).await?;
     let me = state.accounts.id().await?;
-    let mut tx = directory::writer(state, device).await?;
+    // Both scopes share the physical database. A read needs one connection,
+    // retaining the same device and membership locks as a directory writer.
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SELECT id FROM croffle.devices WHERE id = $1 AND kind = 'device' FOR KEY SHARE")
+        .bind(device)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Fault::Unauthorized)?;
+    if !state.accounts.is_primary() {
+        sqlx::query("SET LOCAL croffle.workspace = 'primary'")
+            .execute(&mut *tx)
+            .await?;
+    }
     let manager: bool = sqlx::query_scalar(
         "SELECT role IN ('owner', 'admin') AND (SELECT count(*) FROM croffle.users) < $2 \
          FROM croffle.users WHERE id = $1 AND provisioned AND NOT suspended FOR SHARE",
     )
     .bind(&me)
     .bind(directory::MAX_USERS)
-    .fetch_optional(&mut **tx.control())
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or(Fault::Forbidden)?;
     let mut links = Vec::new();
-    collect(tx.workspace(), Kind::Device, &me, &mut links).await?;
     if manager {
-        collect(tx.control(), Kind::Invite, &me, &mut links).await?;
+        collect(&mut tx, Kind::Invite, &me, &mut links).await?;
     }
+    if !state.accounts.is_primary() {
+        sqlx::query("SELECT set_config('croffle.workspace', $1, true)")
+            .bind(&me)
+            .execute(&mut *tx)
+            .await?;
+    }
+    collect(&mut tx, Kind::Device, &me, &mut links).await?;
     links.sort_unstable_by(|a, b| (b.created_at_ms, &b.id).cmp(&(a.created_at_ms, &a.id)));
     Ok(Snapshot { links })
 }

@@ -11,7 +11,6 @@ mod local;
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 use sqlx::{PgConnection, Postgres, Transaction};
-use tokio::sync::Semaphore;
 
 use super::files::Uploads;
 use super::{Member, Message, Profile, Timeline, id, locked, policy};
@@ -296,17 +295,10 @@ async fn attempt(
 ) -> Result<(), Fault> {
     state.auth.active().await?;
     let author = state.accounts.id().await?;
-    // Other accounts hold two connections of the one pool for a post. All of
-    // them could otherwise wait for a second one until they fail.
-    //
-    // They have both before they lock a row. Whoever waits for that row, such
-    // as the delivery of the post before, holds a connection too, and enough
-    // of those would leave none for the one that could release it.
-    static POSTING: Semaphore = Semaphore::const_new(4);
-    let _turn = if state.accounts.is_primary() {
+    let turn = if state.accounts.is_primary() {
         None
     } else {
-        Some(POSTING.acquire().await.map_err(|_| Fault::Unavailable)?)
+        Some(directory::connection_budget().await?)
     };
     let mut tx = state.pool.begin().await?;
     let control = if state.accounts.is_primary() {
@@ -345,6 +337,7 @@ async fn attempt(
     }
     // Only the directory's rooms need it.
     drop(control);
+    drop(turn);
     // The exchange has no field for a quote. Never drop one silently.
     if quote.is_some() {
         return Err(Fault::Forbidden);

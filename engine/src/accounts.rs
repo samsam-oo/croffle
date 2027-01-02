@@ -214,7 +214,12 @@ impl Workspaces for Accounts {
                 let pool = database::open(self.control(), id, provisioned).await?;
                 secrets::check_member(&pool).await?;
                 ai::data::seed(&pool, live.initial.get().copied().unwrap_or_default()).await?;
-                chat::recover(&pool).await?;
+                // One still joining has no committed row, and nothing to settle.
+                if provisioned && self.entry(id).await?.suspended {
+                    chat::suspend(&pool).await?;
+                } else {
+                    chat::recover(&pool).await?;
+                }
                 learning::initialize(&pool).await?;
                 let accounts = Self::new(
                     pool.clone(),
@@ -290,7 +295,7 @@ impl Workspaces for Accounts {
             }
             // Interrupt live turns as well as the background readers. The
             // chat's liveness check sees the lost turn and drops its CLI.
-            chat::recover(&state.pool).await?;
+            chat::suspend(&state.pool).await?;
             state.events.notify();
         } else if workers.is_none() && live.initial.get().is_some() {
             *workers = Some(start_workers(&state).await?);

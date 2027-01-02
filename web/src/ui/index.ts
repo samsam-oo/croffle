@@ -16,7 +16,7 @@ export {
 } from "./checkbox";
 export { Choice, PictureChoice, type ChoiceProps } from "./choice";
 export { cn } from "./cn";
-export { ConfirmButton, useSecondPress } from "./confirm-button";
+export { ConfirmButton, DOUBLE_MS, useSecondPress } from "./confirm-button";
 export { addMenuActions, ContextMenu } from "./context-menu";
 export { CopyButton, useCopy } from "./copy-button";
 export {

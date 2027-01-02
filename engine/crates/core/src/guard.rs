@@ -474,8 +474,10 @@ fn credential(text: &str) -> bool {
 
 fn private_key(text: &str) -> bool {
     text.lines().any(|line| {
-        line.find("-----BEGIN")
-            .is_some_and(|at| line[at..].contains("PRIVATE KEY"))
+        ["-----BEGIN", "-----END"].into_iter().any(|marker| {
+            line.find(marker)
+                .is_some_and(|at| line[at..].contains("PRIVATE KEY"))
+        })
     })
 }
 
@@ -876,6 +878,10 @@ mod tests {
         assert_eq!(check("PRIVATE KEY -----BEGIN"), Ok(()));
         assert_eq!(check("-----BEGIN label PRIVATE KEY"), Err(Fault::Invalid));
         assert_eq!(check("-----BEGIN label\nPRIVATE KEY"), Ok(()));
+        assert_eq!(check("PRIVATE KEY -----END"), Ok(()));
+        assert_eq!(check("-----END label PRIVATE KEY"), Err(Fault::Invalid));
+        assert_eq!(check("-----END label\nPRIVATE KEY"), Ok(()));
+        assert_eq!(check(&"-----END".repeat(25_600)), Ok(()));
     }
 
     #[test]

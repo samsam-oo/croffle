@@ -4,7 +4,7 @@
 //! may be stopped; dropping the [`Listener`] ends that, also when the turn
 //! fails or is aborted. The button reaches it through [`received`] only from
 //! the person being answered, in the same thread and through the same
-//! revision of the connection. Nothing else running in croffle hears of it.
+//! connection. Nothing else running in croffle hears of it.
 //!
 //! Slack may deliver an event late or again. A stop therefore counts once,
 //! for what is running when it first arrives, and only if it was pressed
@@ -45,7 +45,6 @@ struct Active {
 #[derive(PartialEq, Eq)]
 struct Place {
     connection: String,
-    revision: i64,
     room: String,
     thread: String,
     user: String,
@@ -55,7 +54,6 @@ impl Place {
     fn new(c: &Connection, room: &str, thread: &str, user: &str) -> Self {
         Self {
             connection: c.id.clone(),
-            revision: c.revision,
             room: room.to_owned(),
             thread: thread.to_owned(),
             user: user.to_owned(),
@@ -250,13 +248,13 @@ mod tests {
         received(&channels, &c, ROOM, "1700000000.000101", USER, PRESSED);
         received(&channels, &c, "C0000000002", THREAD, USER, PRESSED);
         press(&channels, &connection('2', &json!({})), PRESSED);
-        let mut changed = connection('1', &json!({}));
-        changed.revision = 2;
-        press(&channels, &changed, PRESSED);
         assert!(!stopped(&mut listener));
         assert!(!listener.as_ref().is_some_and(Listener::fired));
 
-        press(&channels, &c, PRESSED);
+        let mut renamed = connection('1', &json!({}));
+        renamed.revision = 2;
+        renamed.config.name = "Renamed".to_owned();
+        press(&channels, &renamed, PRESSED);
         assert!(listener.as_ref().is_some_and(Listener::fired));
         assert!(stopped(&mut listener));
         assert!(stopped(&mut listener), "stays stopped");

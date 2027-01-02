@@ -1,5 +1,5 @@
 import { MessageCircleQuestionMark } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { useT } from "../../i18n";
 import { Badge, Button, Choice, cn, Textarea } from "../../ui";
@@ -90,7 +90,14 @@ export function ApprovalButtons({
 }) {
   const t = useT();
   const { store, online } = useWorkHere();
+  /** Until when a press may still be meant for the request before this. */
+  const settling = useRef(0);
+  useEffect(() => {
+    const now = Date.now();
+    settling.current = now - store.decidedAt < AFTER_MS ? now + DOUBLE_MS : 0;
+  }, [store, pending.id]);
   const decide = (allow: boolean) => () => {
+    if (Date.now() < settling.current) return;
     run(
       allow ? "approve" : "deny",
       () => act.decide(store.key, work.id, pending.id, allow),
@@ -119,6 +126,11 @@ export function ApprovalButtons({
     </div>
   );
 }
+
+/** A second press this soon belongs to the first. */
+const DOUBLE_MS = 250;
+/** A request shown this soon after a decision took the place of another. */
+const AFTER_MS = 2000;
 
 const WIDE = `
   min-w-0

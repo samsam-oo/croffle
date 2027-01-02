@@ -256,11 +256,15 @@ impl Chat {
         let text = format!("{cursor}:{messages}");
         let rewound = event("chat_rewound", bot, session, 0, &text);
         let id = events::append_in(&mut tx, device, rewound).await?.cursor;
-        sqlx::query("UPDATE croffle.event_records SET hidden_by = $1 WHERE cursor = ANY ($2)")
-            .bind(id)
-            .bind(&hidden)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE croffle.event_records SET hidden_by = $1, restart_steering = false, \
+             restart_state = CASE WHEN restart_state IN ('queued','pending','notice') \
+                 THEN 'done' ELSE restart_state END WHERE cursor = ANY ($2)",
+        )
+        .bind(id)
+        .bind(&hidden)
+        .execute(&mut *tx)
+        .await?;
         for (origin, parts) in endings {
             branch::close(&mut tx, session, origin, parts).await?;
         }

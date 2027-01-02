@@ -164,6 +164,8 @@ class NodeUpdates {
   readonly #listeners = new Set<() => void>();
   /** Counts what was asked of each node: an older answer changes nothing. */
   readonly #turns = new Map<number, number>();
+  /** The nodes being read, and whether one more read has to follow. */
+  readonly #reading = new Map<number, { again: boolean; after: boolean }>();
   #entries: ReadonlyMap<number, NodeUpdate> = new Map();
   #nodes: readonly number[] = [];
   #timer: number | undefined;
@@ -239,16 +241,36 @@ class NodeUpdates {
 
   /** `after` a start without force that was not taken. */
   #read(nodeId: number, after = false) {
+    // One at a time: a slow answer must not take every call of the page.
+    const held = this.#reading.get(nodeId);
+    if (held !== undefined) {
+      held.again = true;
+      held.after ||= after;
+      return;
+    }
+    const reading = { again: false, after: false };
+    this.#reading.set(nodeId, reading);
     const turn = this.#turn(nodeId);
+    const done = (show: () => void) => {
+      this.#reading.delete(nodeId);
+      const sending = this.#entries.get(nodeId)?.sending === true;
+      if (reading.again && !sending && this.#nodes.includes(nodeId)) {
+        this.#read(nodeId, reading.after);
+      } else if (this.#turns.get(nodeId) === turn) {
+        show();
+      }
+    };
     ask(this.#key, nodeId, RpcMethod.NODE_UPDATE_STATUS).then(
       (status) => {
-        if (this.#turns.get(nodeId) === turn) {
+        done(() => {
           this.#answer(nodeId, status, after);
-        }
+        });
       },
       () => {
         // Not theirs to update, or out of reach: what is known stays.
-        if (this.#turns.get(nodeId) === turn) this.#poll();
+        done(() => {
+          this.#poll();
+        });
       },
     );
   }

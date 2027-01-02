@@ -37,6 +37,9 @@ function update(update){send({method:'session/update',params:{sessionId:'s',upda
  const patch={...edit,content:[{type:'diff',path:'a',oldText:'a\nb\nc',newText:'a\nx\ny\nc'}]};
  update(patch);update(patch);
  update({...edit,content:[{type:'content',content:{type:'text',text:'가'.repeat(10000)+'end'}}]});
+ update({...edit,content:[{type:'content',content:{type:'text',text:'line\n'.repeat(4000)+'PASSWORD='+'a'.repeat(30000)+'\nsafe end'}}]});
+ update({...edit,content:[{type:'content',content:{type:'text',text:'line\n'.repeat(4000)+'-----BEGIN PRIVATE KEY-----\n'+'YQ==\n'.repeat(4000)+'-----END PRIVATE KEY-----\nsafe end'}}]});
+ update({...edit,content:[{type:'content',content:{type:'text',text:'-----BEGIN PRIVATE KEY-----\n'+'YQ==\n'.repeat(6000)}}]});
  for(const text of ['all',' done'])update({sessionUpdate:'agent_message_chunk',content:{type:'text',text}});
  process.stdout.write('{"jsonrpc":');process.stdout.write('"2.0","id":'+task.id+',"result":{"stopReason":"end_turn"}}\n');
  const follow=await read();assert.match(follow.params.prompt[0].text,/second$/);assert.equal(follow.params.sessionId,'s');
@@ -103,8 +106,15 @@ async fn real_stdio_permissions_questions_diffs_and_warm_follow_up() {
         let output = event(&mut w, "output").await;
         assert_eq!(output["cut"], true);
         assert_eq!(output["size"], 30003);
-        assert!(output["text"].as_str().expect("text").ends_with("가end"));
+        assert_eq!(output["text"], "", "a partial over-long line is omitted");
         assert!(output.to_string().len() <= 24576);
+        let lines = event(&mut w, "output").await;
+        assert_eq!(lines["text"], "safe end");
+        for _ in 0..2 {
+            let pem = event(&mut w, "output").await;
+            assert_eq!(pem["text"], "[withheld: credential-shaped text]");
+            assert_eq!(pem["cut"], true);
+        }
         assert_eq!(event(&mut w, "done").await["text"], "all done");
         w.input
             .send(Action::Instruct {

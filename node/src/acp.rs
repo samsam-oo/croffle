@@ -301,6 +301,16 @@ impl Agent {
                 .into();
             // How a command ended tells more than how it began.
             let ending = value["kind"] == "output";
+            // A partial PEM block may have no END marker yet. Inspect the
+            // full output before dropping its only recognizable boundary.
+            if ending
+                && value["text"].as_str().ok_or(INVALID)?.lines().any(|line| {
+                    line.find("-----BEGIN")
+                        .is_some_and(|at| line[at..].contains("PRIVATE KEY"))
+                })
+            {
+                value["text"] = "[withheld: credential-shaped text]".into();
+            }
             while value.to_string().len() > 24576 {
                 let Some(Value::String(text)) = value.get_mut("text") else {
                     return Err(INVALID);
@@ -310,7 +320,14 @@ impl Agent {
                 }
                 let half = text.len() / 2;
                 if ending {
-                    text.drain(..text.ceil_char_boundary(half.max(1)));
+                    // Never turn the tail of a credential-bearing line into
+                    // an apparently unrelated value. An over-long single
+                    // line has no safe suffix and is omitted altogether.
+                    let start = text.ceil_char_boundary(half.max(1));
+                    let boundary = text[start..]
+                        .find('\n')
+                        .map_or(text.len(), |at| start + at + 1);
+                    text.drain(..boundary);
                 } else {
                     text.truncate(text.floor_char_boundary(half));
                 }

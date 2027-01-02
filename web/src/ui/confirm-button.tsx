@@ -7,7 +7,7 @@ import { cn } from "./cn";
 /** How long a button waits for its second press, in milliseconds. */
 const WAIT_MS = 4000;
 /** How soon a second press is only the end of a double click, in ms. */
-const DOUBLE_MS = 250;
+export const DOUBLE_MS = 250;
 
 /**
  * For a button that cannot be undone: its first press asks, its second one
