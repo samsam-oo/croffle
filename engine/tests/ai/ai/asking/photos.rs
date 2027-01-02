@@ -239,8 +239,18 @@ async fn inline(provider: &str) {
         .await;
 }
 
-async fn late(provider: &str) {
-    let env = env_on(provider).await;
+async fn late(provider: &str, hidden: bool) {
+    let mut env = env_on(provider).await;
+    if hidden {
+        env.session = sqlx::query_scalar(
+            "INSERT INTO croffle.sessions (bot_id, is_primary, title) \
+             VALUES ($1, false, 'Late photo work') RETURNING id",
+        )
+        .bind(env.bot)
+        .fetch_one(&env.pool)
+        .await
+        .expect("secondary session");
+    }
     env.fakes.plan(provider, TOKEN_A, "tools");
     env.fakes.actions(&actions());
     let before = env.events.latest().await.expect("cursor");
@@ -264,6 +274,20 @@ async fn late(provider: &str) {
         tool_photos(&env, provider),
         vec![Vec::<String>::new(), Vec::new()]
     );
+    if hidden {
+        // A channel-only session must be secondary and have no members.
+        // Hide after the original turn ends, before accepting its late answer.
+        sqlx::query("UPDATE croffle.sessions SET channel_only = true WHERE id = $1")
+            .bind(env.session)
+            .execute(&env.pool)
+            .await
+            .expect("hide secondary session");
+        let shown = photo_card(&env, before).await;
+        assert_eq!(
+            shown["session_id"], "0",
+            "the card does not expose its chat"
+        );
+    }
     let ids = upload(&env).await;
     let body = answer(&card, &ids);
     take(&env, &body).await;
@@ -302,6 +326,19 @@ async fn late(provider: &str) {
         })
         .expect("normalized continuation answer");
     assert_eq!(answer_line, normalized(&card));
+    if hidden {
+        assert!(
+            text.contains("This is an owner-only continuation, not a new incoming message."),
+            "hidden answers must not become a reply to the channel"
+        );
+        let still_hidden: bool =
+            sqlx::query_scalar("SELECT channel_only FROM croffle.sessions WHERE id = $1")
+                .bind(env.session)
+                .fetch_one(&env.pool)
+                .await
+                .expect("session visibility");
+        assert!(still_hidden, "answering does not expose the hidden session");
+    }
     for id in &ids {
         assert!(!text.contains(id), "upload ID in provider prompt");
     }
@@ -316,8 +353,10 @@ async fn late(provider: &str) {
         .await
         .expect("restart after delivery");
     assert_eq!(chat::schedule::pass(&env.chat, &channels).await, Ok(0));
-    env.say("Carry on without repeating the answer").await;
-    assert!(input(&env, provider).0.is_empty());
+    if !hidden {
+        env.say("Carry on without repeating the answer").await;
+        assert!(input(&env, provider).0.is_empty());
+    }
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM croffle.events WHERE kind = 'ask_resolved' AND strpos(text, $1) > 0",
     )
@@ -342,10 +381,20 @@ async fn claude_receives_ordered_inline_photo_answers_once() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn codex_receives_ordered_late_photo_answers_once() {
-    late("codex").await;
+    late("codex", false).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn claude_receives_ordered_late_photo_answers_once() {
-    late("claude").await;
+    late("claude", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_receives_late_photo_answers_in_a_hidden_session() {
+    late("codex", true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_receives_late_photo_answers_in_a_hidden_session() {
+    late("claude", true).await;
 }
