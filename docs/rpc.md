@@ -501,7 +501,8 @@ Active paired devices only, just like `AiAskingSet` with `forget: true`:
 ## Node daemon updates
 
 `NodeUpdateStatus` (220) and `NodeUpdateStart` (221) require a positive node
-`target`. They use ordinary authenticated `/rpc`; no new HTTP endpoint or UI.
+`target`. They use ordinary authenticated `/rpc`; no new HTTP endpoint. Settings
+shows them ([0434](adr/0434-nodes-on-the-devices-page-and-a-page-for-each.md)).
 Only an active, provisioned account with directory role `owner` or `admin`
 may use them, and only for an active node in its own workspace. A linked
 desktop node additionally belongs to its linked calling device. An ordinary
@@ -552,8 +553,10 @@ The engine looks up only
 `https://api.github.com/repos/samsam-oo/croffle/releases/latest`, shared across
 workspaces, with a 15-minute cache, conditional ETag revalidation, bounded
 one-MiB responses, single-flight requests and at least one-minute failure
-backoff (up to an hour for server retry/rate-limit hints). Incapable/offline
-nodes do not trigger a lookup. There is no force-refresh input. Availability
+backoff (up to an hour for server retry/rate-limit hints). Status looks it up for
+a connected node that reports its version, also one that cannot update itself,
+which then gets `latest_version` but never `available`. Offline and older nodes
+do not trigger a lookup. There is no force-refresh input. Availability
 requires uploaded, nonempty, bounded `croffle-node-{version}-{platform}` and
 `.sha256` companions at exact official GitHub release download URLs.
 Platforms are `linux-x86_64`, `linux-aarch64`, `macos-x86_64`, and
