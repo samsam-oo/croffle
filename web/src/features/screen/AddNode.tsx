@@ -5,7 +5,6 @@ import {
   Eye,
   EyeOff,
   Monitor,
-  Plus,
   RefreshCw,
   TriangleAlert,
 } from "lucide-react";
@@ -27,6 +26,7 @@ import {
   DialogTrigger,
   Input,
 } from "../../ui";
+import { AddRow } from "../settings/AddRow";
 import {
   INVITE_LIFETIME_MS,
   MACOS_BUNDLE_PAIR,
@@ -506,16 +506,13 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
   );
 }
 
-/** The "Add node" button and its dialog. */
+/** The row that adds a node at the end of their list, and its dialog. */
 export function AddNode({ engine }: { readonly engine: AddNodeEngine }) {
   const [open, setOpen] = useState(false);
   return (
     <Dialog instant open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button size="sm" disabled={engine.status !== "online"}>
-          <Plus aria-hidden="true" className="size-4" />
-          {t("screen.add")}
-        </Button>
+        <AddRow disabled={engine.status !== "online"}>{t("screen.add")}</AddRow>
       </DialogTrigger>
       <DialogContent
         size="wide"

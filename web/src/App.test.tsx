@@ -8326,15 +8326,13 @@ describe("devices", () => {
     const dialog = await openDevices(user);
     const list = within(dialog).getByRole("list", { name: "Paired devices" });
     const items = within(list).getAllByRole("listitem");
-    expect(items).toHaveLength(3);
+    expect(items).toHaveLength(2);
     expect(items[0]).toHaveTextContent("Firefox on Linux");
     expect(items[0]).toHaveTextContent("This device");
     expect(items[0]).toHaveTextContent("192.0.2.7");
     expect(items[1]).toHaveTextContent("Unnamed device");
     expect(items[1]).toHaveTextContent("No connection recorded");
     expect(items[1]).not.toHaveTextContent("This device");
-    expect(items[2]).toHaveTextContent("Unnamed node");
-    expect(items[2]).toHaveTextContent("2001:db8::9");
     expect(within(list).queryByText(/revoked/i)).not.toBeInTheDocument();
     // Revoke waits inside each device.
     expect(
@@ -8379,13 +8377,9 @@ describe("devices", () => {
     await user.click(pane.getByRole("button", { name: "1 pending node" }));
     expect(window.location.pathname).toBe("/settings/nodes");
     expect(phoneNavigation()).toBeNull();
-    await user.click(
-      within(pane.getByRole("group", { name: "Unnamed node" })).getByRole(
-        "button",
-        { expanded: false },
-      ),
-    );
-    expect(pane.getByRole("button", { name: "Review" })).toBeEnabled();
+    expect(
+      pane.getByRole("button", { name: "Review Unnamed node" }),
+    ).toBeEnabled();
   });
 
   it("asks before disconnecting from the phone's Settings list", async () => {

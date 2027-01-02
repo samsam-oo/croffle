@@ -7,7 +7,11 @@ use serde::Deserialize;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
+#[cfg(not(any(test, feature = "testing")))]
 const LATEST: &str = "https://api.github.com/repos/samsam-oo/croffle/releases/latest";
+/// Nothing listens here: a test of the engine never asks GitHub.
+#[cfg(any(test, feature = "testing"))]
+const LATEST: &str = "http://127.0.0.1:1/releases/latest";
 const DOWNLOAD: &str = "https://github.com/samsam-oo/croffle/releases/download";
 const MAX_BODY: usize = 1024 * 1024;
 const FRESH: Duration = Duration::from_secs(900);

@@ -122,12 +122,8 @@ import { INTEGRATIONS_TARGET, IntegrationsPage } from "./IntegrationsPage";
 import { LINKS_ID, LinksPage } from "./Links";
 import { MCP_TARGET, McpPage } from "./McpPage";
 import { MEMBERS_ID, MembersPage } from "./MembersPage";
-import {
-  NODES_ID,
-  NodesPage,
-  pendingNodes,
-  type NodesEngine,
-} from "./NodesPage";
+import type { NodesEngine } from "./nodeEntries";
+import { NODES_ID, NodesPage, pendingNodes } from "./NodesPage";
 import { NotificationsPage } from "./NotificationsPage";
 import { SERVER_ID, ServerPage } from "./ServerPage";
 import {
@@ -1299,6 +1295,8 @@ export function SettingsDialog({
               api={people}
               online={online}
               deviceProps={deviceProps}
+              nodesEngine={nodesEngine}
+              bots={bots}
             />
           );
         }

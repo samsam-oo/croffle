@@ -3336,15 +3336,22 @@ sheet from the bottom, which a swipe down closes too. App accounts work the
 same way there, with their label and "Disconnect"; in a wider window they
 open in the list itself.
 
-The Nodes list shows each computer's status and access. Choose "Add node"
-beside the page title to connect another computer. In the desktop app, edit
-permissions and bots directly under
-[This computer](#share-this-computer-from-the-desktop-app). For other nodes,
-"Details" and "Edit access", or "Review" while a node waits for approval,
-each open in a window over the list, on a phone in a sheet from the bottom.
-Changes there count only once you press "Save access" or "Approve node".
+The Nodes list shows each computer's state and which bots use it, and so does
+Devices below the devices. Choose "Add node" at the end of the list to connect
+another computer. Choose a node, or "Review" while it waits for approval, to
+open its page: its name, what bots may do, which bots, its computer, and the
+buttons that withdraw its permissions or revoke it, which ask for a second
+press. Changes there count only once you press "Save" or "Approve node". In the
+desktop app, edit permissions and bots of its own node under
+[This computer](#share-this-computer-from-the-desktop-app).
 
-Outside those dialogs and Vault, a switch, a choice, or a new order is stored
+When a newer version of a node is available, **Update** shows in the list and on
+its page; see [Background service](#background-service) for what it does and
+needs. If a bot is using the node, the first press says so, and the second one
+stops what runs. A node you started by hand shows a command to copy instead. Only
+owners and admins see this.
+
+Outside those pages and Vault, a switch, a choice, or a new order is stored
 at once, a text field when you press Enter or leave it, and a failed save
 says so with a button to retry. Removing an account or revoking a device
 still asks first.
@@ -3560,8 +3567,8 @@ Each address starts with your engine's own, for example
 | `/settings/bot-settings/2/approvals` | One part of that page, on its tab: `model-order`, `asking`, `answers` (every remembered answer), or `learning` (General), `approvals` or `permissions` (Access), `channels` (Channels), `connected-apps` or `app-inbox` (Apps). |
 | `/settings/general/items/reports` | Search opens and marks the setting without putting your search text in the address. Other General items are `theme`, `language`, `auto-topic` and `helper-model`. The older `reply-finished` link still opens its setting under Notifications. |
 | `/settings/integrations/items/mcp` | MCP servers under Integrations. Use `integrations` for Apps or `app-provider` for App provider in place of `mcp`. |
-| `/settings/nodes/3` | Settings → Connections → Nodes with "Details" of node number 3 open. |
-| `/settings/nodes/3/scopes` | Opens the access form under "This computer" for the desktop app's own node. For other nodes, opens "Edit access" or, while approval is pending, "Review". Opening the link neither approves nor starts the node. |
+| `/settings/nodes/3` | The page of node number 3; `/settings/devices/3` opens it over Devices. |
+| `/settings/nodes/3/scopes` | Opens the access form under "This computer" for the desktop app's own node. For other nodes, opens the page of the node. Opening the link neither approves nor starts the node. |
 | `/settings/channels/<ID>/access` | One channel connection, on its Access tab. |
 | `/settings/mcp/new` | The empty form for adding an MCP server. |
 | `/settings` | The list of Settings pages, on a phone. |
@@ -6082,8 +6089,8 @@ Plain `http` links are for a trusted LAN only; elsewhere use `https`.
 
 A node is shown by its computer's host name once it has
 connected, and as "Unnamed node" before that. To give it another name, open
-Settings → Connections → Nodes or Devices, open the node's details, and
-type in its name field; Enter saves it, and an empty name goes back to
+Settings → Connections → Nodes or Devices, open the node, choose "Rename"
+and type; Enter saves it, and an empty name goes back to
 the host name. Commands still take the number, as in `/run@2 ls`, which
 the app does not show: `croffle pair` prints it, and
 `croffle-engine devices` lists the original workspace's devices and nodes. The
@@ -6318,10 +6325,10 @@ you start it again. "Quit Croffle" alone does not turn it off for next time.
 
 | To | Do this |
 |---|---|
-| Change only what the server allows | From another paired device, open Settings → Connections → Nodes and choose "Edit access" or, while approval is pending, "Review". This cannot start the node or override local limits. |
-| Rename the node | Open "Node details" and edit the name. |
-| Withdraw access without unpairing | In "Node details", choose "Withdraw" and confirm. The node returns to "Pending approval". |
-| Stop sharing for good | In "Node details", choose "Revoke" and confirm. The app stays paired. |
+| Change only what the server allows | From another paired device, open the node in Settings → Connections → Nodes. This cannot start the node or override local limits. |
+| Rename the node | Open "Node details" and choose "Rename". |
+| Withdraw access without unpairing | In "Node details", choose "Withdraw all permissions" twice. The node returns to "Pending approval". |
+| Stop sharing for good | In "Node details", choose "Revoke" twice. The app stays paired. |
 | Remove the computer and its node | Revoke the device in Settings → Connections → Devices, from any paired device |
 | Finish or cancel a setup that stopped halfway | Choose "Allow and start" or "Cancel setup". Review the start or removal of the unfinished node in the desktop app. |
 
@@ -6427,8 +6434,8 @@ Every bot can use an approved node unless you choose otherwise, also one
 chosen is the proposed
 [ADR 0117](docs/adr/0117-choose-which-bots-may-use-a-node.md)). In
 Settings → Connections → Nodes, choose "Change access" or "Review access"
-under "This computer". For other nodes, choose "Review" to approve a
-waiting node or "Edit access" later. Choose which bots to allow:
+under "This computer". For other nodes, open the node and choose the row
+under "Bots that may use it". Choose which bots to allow:
 
 - "All" includes bots you create later.
 - Without "All", only the bots you tick have access, or none. Bots you create
@@ -6436,10 +6443,10 @@ waiting node or "Edit access" later. Choose which bots to allow:
 - Clearing one bot while "All" is ticked keeps the other current bots.
 
 Under "This computer", choose "Apply changes" and confirm in the desktop
-app. For other nodes, choose "Approve node" or "Save access".
+app. For other nodes, choose "Approve node" or "Save".
 
 The choice holds for everything the node allows, from commands and files to
-its browser and the MCP servers it calls. "Withdraw" and
+its browser and the MCP servers it calls. "Withdraw all permissions" and
 `croffle-engine grant` leave it as it is. It also applies to commands you
 type in a bot's chat. You can still manage the node and open its screen
 yourself, and the [default browser](#browser-for-bots) stays open to every
@@ -6536,8 +6543,8 @@ and no restart when you add a server.
 
 **1. Allow it.** "MCP" is preselected for a new node. To add it later,
 open Settings → Connections → Nodes. Tick "MCP" under "Change access" or
-"Review access" for "This computer", or "Edit access" for another approved
-node. To enter a command (stdio) in the app, the node
+"Review access" for "This computer", or switch it on on the page of another
+approved node. To enter a command (stdio) in the app, the node
 needs "Shell" too. The bots that will use the server also need
 [access to the node](#which-bots-may-use-a-node). Or run
 `dc exec engine croffle-engine grant <ID> shell,files,mcp`; the list replaces

@@ -75,7 +75,6 @@ export function Controls({
     devices,
     currentId,
     onRevoke: engine.revoke,
-    onRename: engine.renameNode,
     disabled: engine.status !== "online",
   };
   return (

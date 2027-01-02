@@ -27,6 +27,7 @@ import { jobs } from "./jobs";
 import { MANAGED, MANAGER, NODE_TOKEN, managedChats } from "./manage";
 import { drawing, uploadSlowly } from "./asks";
 import { imageOf } from "./media";
+import { nodeUpdate } from "./nodes";
 import { messageAt } from "./rooms";
 import { installFixtureRpc } from "./rpc";
 import { schedules } from "./schedules";
@@ -1613,14 +1614,20 @@ export function installFixtureApi(): void {
                               ? schedules(method, init?.body)
                               : url.pathname.startsWith("/api/acp/")
                                 ? work(url.pathname, init?.body)
-                                : url.pathname.startsWith("/api/jobs")
-                                  ? jobs(method, url.pathname, url.searchParams)
-                                  : method === "POST" &&
-                                      url.pathname === "/api/manage"
-                                    ? manage(init?.body)
-                                    : url.pathname === "/api/chat/hidden"
-                                      ? hiddenChats(init?.body)
-                                      : inbox(method, url.pathname, init);
+                                : url.pathname.startsWith("/api/nodes/")
+                                  ? nodeUpdate(method, url.pathname)
+                                  : url.pathname.startsWith("/api/jobs")
+                                    ? jobs(
+                                        method,
+                                        url.pathname,
+                                        url.searchParams,
+                                      )
+                                    : method === "POST" &&
+                                        url.pathname === "/api/manage"
+                                      ? manage(init?.body)
+                                      : url.pathname === "/api/chat/hidden"
+                                        ? hiddenChats(init?.body)
+                                        : inbox(method, url.pathname, init);
     return Promise.resolve(
       found === undefined
         ? refusal(503, "unavailable")

@@ -3,10 +3,13 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { findPage, InSettings, pageBack, queryPage } from "../../test/settings";
 import type { Bot, Device, NodeInfo } from "../connection";
 import { MESSAGES } from "../connection/client";
 import type { Computer } from "../shell/computer";
-import { NodesPage as Page, type NodesEngine } from "./NodesPage";
+import { DeviceNodes } from "./DeviceNodes";
+import type { NodesEngine } from "./nodeEntries";
+import { NodesPage as Page } from "./NodesPage";
 
 vi.mock(import("@tauri-apps/api/core"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -20,12 +23,17 @@ const BOTS: readonly Bot[] = [
 ];
 
 function NodesPage({ engine }: { readonly engine: NodesEngine }) {
-  return <Page engine={engine} bots={BOTS} currentId={BROWSER.id} />;
+  return (
+    <InSettings>
+      <Page engine={engine} bots={BOTS} currentId={BROWSER.id} />
+    </InSettings>
+  );
 }
 
 const LIST = "/settings/nodes";
 const PAIRED = Date.UTC(2026, 11, 1, 9, 30);
 const CONNECTED = Date.UTC(2026, 11, 19, 14, 5);
+const WITHDRAW = "Withdraw all permissions";
 
 function device(fields: Partial<Device> & Pick<Device, "id">): Device {
   return {
@@ -62,64 +70,38 @@ beforeEach(() => {
   window.history.replaceState(null, "", LIST);
 });
 
-/** A node's row. The list is out of reach while a dialog is open. */
+/** A node's row, also behind a page. */
 function row(name: string): HTMLElement {
-  return screen.getByRole("group", { name });
+  return screen.getByRole("group", { name, hidden: true });
 }
 
-/** Both node groups, also behind a dialog. */
-function listBehind(): HTMLElement {
-  return screen.getByRole("region", { name: "Nodes", hidden: true });
+/** The button of a row that opens the page of its node. */
+function opener(name: string): HTMLElement {
+  const [button] = within(row(name)).getAllByRole("button", { hidden: true });
+  if (button === undefined) throw new Error(`No way to ${name}`);
+  return button;
 }
 
-/** What each button of a row opens, by the start of its title. */
-const TITLES = {
-  Details: "Details",
-  "Edit access": "Edit access",
-  Review: "Review access",
-} as const;
-type Opener = keyof typeof TITLES;
-
-function opener(name: string, button: Opener): HTMLElement {
-  return within(row(name)).getByRole("button", { name: button });
-}
-
-/** The dialog that `button` in the row of `name` opens. */
-function dialogOf(name: string, button: Opener): HTMLElement {
-  return screen.getByRole("dialog", { name: `${TITLES[button]} · ${name}` });
-}
-
-async function openDialog(
-  user: UserEvent,
-  name: string,
-  button: Opener,
-): Promise<HTMLElement> {
-  const toggle = within(row(name)).queryByRole("button", {
-    expanded: false,
-  });
-  if (toggle !== null) await user.click(toggle);
-  await user.click(opener(name, button));
-  return dialogOf(name, button);
+async function openPage(user: UserEvent, name: string): Promise<HTMLElement> {
+  await user.click(opener(name));
+  return findPage(name);
 }
 
 /** Waits until the list is back; the step back in the history ends later. */
 async function listShown(): Promise<void> {
   await waitFor(() => {
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(
+      document.querySelector('[data-slot="settings-detail-page"]'),
+    ).toBeNull();
     expect(window.location.pathname).toBe(LIST);
   });
 }
 
-async function closeDialog(user: UserEvent): Promise<void> {
-  await user.click(screen.getByRole("button", { name: "Close" }));
-  await listShown();
-}
-
-/** The same with choices in it that are not saved. */
-async function discardDialog(user: UserEvent): Promise<void> {
-  await user.click(screen.getByRole("button", { name: "Close" }));
-  await user.click(screen.getByRole("button", { name: "Discard" }));
-  await listShown();
+/** Presses the button that asks for a second press once more. */
+async function confirmed(user: UserEvent, action: string): Promise<void> {
+  // A press right after the first one is a double click.
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await user.click(screen.getByRole("button", { name: `Confirm: ${action}` }));
 }
 
 /** A phone-sized viewport: no `min-width` query matches. */
@@ -132,427 +114,249 @@ function onPhone(): void {
   }));
 }
 
-/** The scopes `node` shows as granted. */
-function allowedScopes(node: HTMLElement): string[] {
-  const group = within(node).getByRole("group", { name: "Allowed scopes" });
-  return ["Shell", "Files", "Screen", "Browser", "MCP"].filter(
-    (scope) => within(group).queryByText(scope) !== null,
-  );
-}
-
 /** The node, scopes, and bots, if any, of the last grant asked for. */
 function lastGrant(engine: NodesEngine) {
   return vi.mocked(engine.grant).mock.lastCall?.slice(0, 3);
 }
 
-describe("node grants", () => {
-  it("approves a pending node with the chosen scopes", async () => {
+/** What the switches of `page` allow. */
+function allowed(page: HTMLElement): string[] {
+  return within(page)
+    .getAllByRole("switch")
+    .filter((control) => control.getAttribute("aria-checked") === "true")
+    .map((control) => control.getAttribute("aria-label") ?? "");
+}
+
+const studio = {
+  id: 3,
+  scopes: 7,
+  bot_ids: null,
+  online: true,
+  name: "Studio",
+} satisfies NodeInfo;
+const attic = { ...studio, id: 4, name: "Attic" } satisfies NodeInfo;
+
+describe("the list of nodes", () => {
+  it.each<[string, Partial<NodeInfo>]>([
+    ["Studio Online · All bots use it", {}],
+    ["Studio Offline · 2 bots use it", { online: false, bot_ids: [1, 2] }],
+    ["Studio Online · No bots use it", { bot_ids: [] }],
+    [
+      "Studio Online · All bots use it Not available: MCP",
+      { scopes: 16, effective: 0 },
+    ],
+  ])("sums a node up as %s", (name, fields) => {
+    render(<NodesPage engine={fakeEngine([{ ...studio, ...fields }])} />);
+    expect(opener("Studio")).toHaveAccessibleName(name);
+  });
+
+  it("keeps nodes that wait apart, and approves the right one of equal names", async () => {
     const user = userEvent.setup();
-    const pending = { id: 7, scopes: 0, online: true, name: "Studio" };
+    const engine = fakeEngine([
+      { ...studio, id: 2 },
+      { id: 3, scopes: 7, online: true, hostname: "studio.example" },
+      { ...studio, id: 9, scopes: 0 },
+    ]);
+    render(<NodesPage engine={engine} />);
+    const listed = (name: string) =>
+      within(screen.getByRole("list", { name }))
+        .getAllByRole("group")
+        .map((group) => group.getAttribute("aria-label"));
+    // Numbered in the engine's order, so approving one renames neither.
+    expect(listed("Connected computers")).toEqual([
+      "Studio (1)",
+      "studio.example",
+    ]);
+    expect(listed("Computers waiting for approval")).toEqual(["Studio (2)"]);
+    expect(row("Studio (2)")).toHaveTextContent("Asked to connect");
+
+    const page = within(await openPage(user, "Studio (2)"));
+    expect(engine.grant).not.toHaveBeenCalled();
+    await user.click(page.getByRole("button", { name: "Approve node" }));
+    expect(lastGrant(engine)).toEqual([9, 7, undefined]);
+  });
+
+  it("tells a loading list, an empty one, and a failure apart", () => {
+    const { rerender } = render(
+      <NodesPage engine={fakeEngine([], { devices: [] })} />,
+    );
+    expect(screen.getByText("The node list is loading.")).toBeVisible();
+
+    // The device list already names a node this list still lacks.
+    rerender(
+      <NodesPage
+        engine={fakeEngine([], { devices: [BROWSER, device({ id: 3 })] })}
+      />,
+    );
+    expect(screen.getByText("The node list is loading.")).toBeVisible();
+
+    rerender(<NodesPage engine={fakeEngine([])} />);
+    expect(screen.getByText("No nodes yet")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Add node" })).toBeEnabled();
+
+    rerender(
+      <NodesPage engine={fakeEngine([], { error: MESSAGES.forbidden })} />,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(MESSAGES.forbidden);
+  });
+
+  it("never shows a node's ID, also without a name", async () => {
+    const user = userEvent.setup();
+    const engine = fakeEngine(
+      [
+        { id: 90817, scopes: 7, online: true },
+        { id: 90818, scopes: 0, online: true },
+      ],
+      { renameNode: vi.fn(() => Promise.resolve(true)) },
+    );
+    render(<NodesPage engine={engine} />);
+    const page = within(await openPage(user, "Unnamed node (1)"));
+    await user.click(page.getByRole("button", { name: "Rename" }));
+    expect(page.getByRole("textbox", { name: "Node name" })).toHaveFocus();
+    // Neither in the text nor in a label or placeholder.
+    expect(document.body.innerHTML).not.toMatch(/9081[78]/);
+  });
+});
+
+describe("what bots may do with a node", () => {
+  it("approves a node that waits with what was chosen", async () => {
+    const user = userEvent.setup();
+    const pending = { ...studio, scopes: 0 };
     const engine = fakeEngine([pending]);
     const { rerender } = render(<NodesPage engine={engine} />);
-    const node = row("Studio");
-    expect(node).toHaveTextContent("Pending approval");
-    expect(node).not.toHaveTextContent(/online|offline/i);
-
-    const review = await openDialog(user, "Studio", "Review");
-    // Looking at it grants nothing.
-    expect(engine.grant).not.toHaveBeenCalled();
-    for (const name of ["Shell", "Files", "Screen"]) {
-      expect(within(review).getByRole("checkbox", { name })).toBeChecked();
-    }
-    await user.click(within(review).getByRole("checkbox", { name: "Files" }));
-    await user.click(
-      within(review).getByRole("button", { name: "Approve node" }),
-    );
+    const page = await openPage(user, "Studio");
+    expect(allowed(page)).toEqual(["Shell", "Files", "Screen"]);
+    await user.click(within(page).getByRole("switch", { name: "Files" }));
+    const approve = { name: "Approve node" };
+    await user.click(within(page).getByRole("button", approve));
     expect(engine.grant).toHaveBeenCalledTimes(1);
-    expect(lastGrant(engine)).toEqual([7, 5, undefined]);
-    // Not applied locally: it stays pending until the engine reports it.
-    expect(dialogOf("Studio", "Review")).toBeVisible();
-    expect(listBehind()).toHaveTextContent("Pending approval");
+    expect(lastGrant(engine)).toEqual([3, 5, undefined]);
+    // Not applied locally: it waits until the engine reports it.
+    expect(within(page).getByRole("button", approve)).toBeVisible();
 
     rerender(
       <NodesPage engine={{ ...engine, nodes: [{ ...pending, scopes: 5 }] }} />,
     );
-    await listShown();
-    const approved = row("Studio");
-    expect(approved).toHaveTextContent("Approved");
-    expect(allowedScopes(approved)).toEqual(["Shell", "Screen"]);
-    // The Review button is gone; the one in its place takes the focus.
-    await waitFor(() => {
-      expect(opener("Studio", "Edit access")).toHaveFocus();
-    });
+    expect(within(page).queryByRole("button", approve)).toBeNull();
+    expect(allowed(page)).toEqual(["Shell", "Screen"]);
+    expect(within(page).getByText("Node saved.")).toBeInTheDocument();
+    // The pressed button is gone, and the focus stays on the page.
+    expect(page).toContainElement(document.activeElement as HTMLElement);
+    expect(row("Studio")).toHaveTextContent("All bots use it");
   });
 
   it.each([
     ["a current engine", { effective: 0, supported: 31 }, 31],
     ["an engine from before MCP", { effective: 0 }, 15],
     ["an engine from before Browser", {}, 7],
-  ])(
-    "starts an approval with every scope %s can grant",
-    async (_, told, all) => {
-      const user = userEvent.setup();
-      const engine = fakeEngine([{ id: 7, scopes: 0, online: true, ...told }]);
-      render(<NodesPage engine={engine} />);
-      await openDialog(user, "Unnamed node", "Review");
-      for (const [name, bit] of [
-        ["Shell", 1],
-        ["Files", 2],
-        ["Screen", 4],
-        ["Browser", 8],
-        ["MCP", 16],
-      ] as const) {
-        const box = screen.queryByRole("checkbox", { name });
-        if ((all & bit) === 0) expect(box).not.toBeInTheDocument();
-        else expect(box).toBeChecked();
-      }
-      await user.click(screen.getByRole("button", { name: "Approve node" }));
-      expect(lastGrant(engine)).toEqual([7, all, undefined]);
-    },
-  );
-
-  it("grants none of the scopes cleared before the approval", async () => {
+  ])("starts an approval with all that %s can grant", async (_, told, all) => {
     const user = userEvent.setup();
-    const engine = fakeEngine([
-      { id: 7, scopes: 0, effective: 0, supported: 31, online: true },
-    ]);
+    const engine = fakeEngine([{ id: 7, scopes: 0, online: true, ...told }]);
     render(<NodesPage engine={engine} />);
-    await openDialog(user, "Unnamed node", "Review");
-    const approve = screen.getByRole("button", { name: "Approve node" });
-    for (const name of ["Browser", "MCP"]) {
-      await user.click(screen.getByRole("checkbox", { name }));
-    }
-    await user.click(approve);
-    expect(lastGrant(engine)).toEqual([7, 7, undefined]);
-
-    // MCP needs no other scope.
-    for (const name of ["Shell", "Files", "Screen", "MCP"]) {
-      await user.click(screen.getByRole("checkbox", { name }));
-    }
-    await user.click(approve);
-    expect(lastGrant(engine)).toEqual([7, 16, undefined]);
-  });
-
-  it("starts an edit with the granted scopes only", async () => {
-    const user = userEvent.setup();
-    const engine = fakeEngine([
-      { id: 3, scopes: 23, effective: 23, supported: 31, online: true },
-    ]);
-    render(<NodesPage engine={engine} />);
+    const page = await openPage(user, "Unnamed node");
+    expect(allowed(page)).toEqual(
+      ["Shell", "Files", "Screen", "Browser", "MCP"].filter(
+        (_scope, bit) => (all & (1 << bit)) !== 0,
+      ),
+    );
     await user.click(
-      within(row("Unnamed node")).getByRole("button", { expanded: false }),
+      within(page).getByRole("button", { name: "Approve node" }),
     );
-    expect(allowedScopes(row("Unnamed node"))).toEqual([
-      "Shell",
-      "Files",
-      "Screen",
-      "MCP",
+    expect(lastGrant(engine)).toEqual([7, all, undefined]);
+  });
+
+  it("offers Save only for a change, and never without any permission", async () => {
+    const user = userEvent.setup();
+    const engine = fakeEngine([
+      { ...studio, scopes: 17, effective: 17, supported: 31 },
     ]);
-    const edit = within(await openDialog(user, "Unnamed node", "Edit access"));
-    expect(edit.getByRole("checkbox", { name: "MCP" })).toBeChecked();
-    expect(edit.getByRole("checkbox", { name: "Browser" })).not.toBeChecked();
-    await user.click(edit.getByRole("checkbox", { name: "Shell" }));
-    await user.click(edit.getByRole("button", { name: "Save access" }));
-    expect(lastGrant(engine)).toEqual([3, 22, undefined]);
-  });
-
-  it.each(["Details", "Edit access"] as const)(
-    "tells in the list and in %s when an online node does not offer the MCP it is allowed",
-    async (view) => {
-      const user = userEvent.setup();
-      const node = {
-        id: 3,
-        scopes: 17,
-        effective: 1,
-        supported: 31,
-        online: true,
-      };
-      const engine = fakeEngine([node]);
-      const { rerender } = render(<NodesPage engine={engine} />);
-      const hint = /not offering MCP/;
-      const short = "Not available: MCP";
-      expect(row("Unnamed node")).toHaveTextContent(short);
-      // The list keeps to the short form.
-      expect(screen.queryByText(hint)).not.toBeInTheDocument();
-      const dialog = await openDialog(user, "Unnamed node", view);
-      expect(within(dialog).getByText(hint)).toBeVisible();
-      for (const change of [
-        { effective: 17 },
-        { effective: 0, online: false },
-        { scopes: 1 },
-      ]) {
-        rerender(
-          <NodesPage engine={{ ...engine, nodes: [{ ...node, ...change }] }} />,
-        );
-        expect(screen.queryByText(hint)).not.toBeInTheDocument();
-        expect(listBehind()).not.toHaveTextContent(short);
-      }
-      // The last change is one of the grant, which ends an edit.
-      if (view === "Edit access") await listShown();
-    },
-  );
-
-  it("does not approve a node with no scope chosen", async () => {
-    const user = userEvent.setup();
-    render(
-      <NodesPage engine={fakeEngine([{ id: 2, scopes: 0, online: false }])} />,
-    );
-    expect(row("Unnamed node")).toHaveTextContent("Offline");
-    const review = within(await openDialog(user, "Unnamed node", "Review"));
-    for (const name of ["Shell", "Files", "Screen"]) {
-      await user.click(review.getByRole("checkbox", { name }));
-    }
-    expect(review.getByRole("button", { name: "Approve node" })).toBeDisabled();
-  });
-
-  it("edits and withdraws the scopes of an approved node", async () => {
-    const user = userEvent.setup();
-    const engine = fakeEngine([{ id: 3, scopes: 7, online: true }]);
-    const { rerender } = render(<NodesPage engine={engine} />);
-
-    const edit = within(await openDialog(user, "Unnamed node", "Edit access"));
-    await user.click(edit.getByRole("checkbox", { name: "Screen" }));
-    await user.click(edit.getByRole("button", { name: "Save access" }));
-    expect(lastGrant(engine)).toEqual([3, 3, undefined]);
-    // The dialog closes only once the engine reports the change.
-    expect(dialogOf("Unnamed node", "Edit access")).toBeVisible();
-    rerender(
-      <NodesPage
-        engine={{ ...engine, nodes: [{ id: 3, scopes: 3, online: true }] }}
-      />,
-    );
-    await listShown();
-    expect(allowedScopes(row("Unnamed node"))).toEqual(["Shell", "Files"]);
-    await waitFor(() => {
-      expect(opener("Unnamed node", "Edit access")).toHaveFocus();
-    });
-
-    const details = within(await openDialog(user, "Unnamed node", "Details"));
-    await user.click(details.getByRole("button", { name: "Withdraw" }));
-    expect(engine.grant).toHaveBeenCalledTimes(1);
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(engine.grant).toHaveBeenCalledTimes(1);
-    const withdraw = details.getByRole("button", { name: "Withdraw" });
-    await waitFor(() => {
-      expect(withdraw).toHaveFocus();
-    });
-    await user.click(withdraw);
-    await user.click(screen.getByRole("button", { name: "Withdraw scopes" }));
-    expect(lastGrant(engine)).toEqual([3, 0, undefined]);
-  });
-
-  it("drops an open form when another device changes the grant", async () => {
-    const user = userEvent.setup();
-    const engine = fakeEngine([{ id: 3, scopes: 7, online: true }]);
-    const { rerender } = render(<NodesPage engine={engine} />);
-    await openDialog(user, "Unnamed node", "Edit access");
-    await user.click(screen.getByRole("checkbox", { name: "Files" }));
-
-    rerender(
-      <NodesPage
-        engine={{ ...engine, nodes: [{ id: 3, scopes: 4, online: true }] }}
-      />,
-    );
-    await listShown();
-    expect(allowedScopes(row("Unnamed node"))).toEqual(["Screen"]);
-    expect(engine.grant).not.toHaveBeenCalled();
-    await openDialog(user, "Unnamed node", "Edit access");
-    expect(screen.getByRole("checkbox", { name: "Screen" })).toBeChecked();
-    expect(screen.getByRole("checkbox", { name: "Shell" })).not.toBeChecked();
-    expect(screen.getByRole("checkbox", { name: "Files" })).not.toBeChecked();
-  });
-
-  it("keeps known nodes readable but unchangeable while offline", async () => {
-    const user = userEvent.setup();
-    render(
-      <NodesPage
-        engine={fakeEngine(
-          [
-            { id: 5, scopes: 0, online: true, name: "Attic" },
-            { id: 6, scopes: 3, online: true, name: "Studio" },
-          ],
-          {
-            status: "offline",
-            error: MESSAGES.unreachable,
-            renameNode: vi.fn(() => Promise.resolve(true)),
-          },
-        )}
-      />,
-    );
-    expect(screen.getByRole("button", { name: "Add node" })).toBeDisabled();
-    // The lost connection has its own notice; it is no failure of this page.
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    for (const [name, removals] of [
-      ["Attic", ["Revoke"]],
-      ["Studio", ["Withdraw", "Revoke"]],
-    ] as const) {
-      const details = within(await openDialog(user, name, "Details"));
-      for (const removal of removals) {
-        expect(details.getByRole("button", { name: removal })).toBeDisabled();
-      }
-      expect(
-        details.getByRole("textbox", { name: "Node name" }),
-      ).toBeDisabled();
-      // Its last known state may be stale by now, so it is not repeated.
-      expect(details.queryByText("Online")).not.toBeInTheDocument();
-      expect(details.getByText("Unknown")).toBeVisible();
-      await closeDialog(user);
-    }
-    for (const [name, button, submit] of [
-      ["Attic", "Review", "Approve node"],
-      ["Studio", "Edit access", "Save access"],
-    ] as const) {
-      const form = within(await openDialog(user, name, button));
-      expect(form.getByRole("checkbox", { name: "Shell" })).toBeChecked();
-      for (const box of form.getAllByRole("checkbox")) {
-        expect(box).toBeDisabled();
-      }
-      expect(form.getByRole("button", { name: submit })).toBeDisabled();
-      await user.click(form.getByRole("button", { name: "Cancel" }));
-      await listShown();
-    }
-  });
-});
-
-describe("node bots", () => {
-  const studio = {
-    id: 3,
-    scopes: 7,
-    bot_ids: null,
-    online: true,
-    name: "Studio",
-  } satisfies NodeInfo;
-  const button = (name: string) => screen.getByRole("button", { name });
-  const box = (name: string) => screen.getByRole("checkbox", { name });
-  const allowedBots = () => screen.getByRole("group", { name: "Allowed bots" });
-
-  it("approves a node for the chosen bots in the same step", async () => {
-    const user = userEvent.setup();
-    const pending = { ...studio, scopes: 0 };
-    const engine = fakeEngine([pending]);
-    const { rerender } = render(<NodesPage engine={engine} />);
-    await openDialog(user, "Studio", "Review");
-    expect(box("All")).toBeChecked();
-    for (const { name } of BOTS) expect(box(name)).toBeChecked();
-    await user.click(box("All"));
-    expect(box("All")).not.toBeChecked();
-    for (const { name } of BOTS) expect(box(name)).not.toBeChecked();
-    await user.click(box("Atlas"));
-    await user.click(box("Juniper"));
-    await user.click(button("Approve node"));
-    expect(engine.grant).toHaveBeenCalledTimes(1);
-    expect(lastGrant(engine)).toEqual([3, 7, [1, 3]]);
-
-    rerender(
-      <NodesPage
-        engine={{ ...engine, nodes: [{ ...studio, bot_ids: [1, 3] }] }}
-      />,
-    );
-    await listShown();
-    expect(allowedBots()).toHaveTextContent("2 bots");
-  });
-
-  it.each<[readonly number[] | null, string]>([
-    [null, "All bots, including new ones"],
-    [[], "No bots"],
-    [[2], "1 bot"],
-  ])("sums up the bots %j of an approved node", (botIds, text) => {
-    render(<NodesPage engine={fakeEngine([{ ...studio, bot_ids: botIds }])} />);
-    expect(row("Studio")).toHaveTextContent(text);
-  });
-
-  it("changes the bots alone, and sends them only when they changed", async () => {
-    const user = userEvent.setup();
-    const engine = fakeEngine([{ ...studio, bot_ids: [2] }]);
     render(<NodesPage engine={engine} />);
-    await openDialog(user, "Studio", "Edit access");
+    const page = await openPage(user, "Studio");
+    const scope = (name: string) => within(page).getByRole("switch", { name });
+    const save = () => within(page).queryByRole("button", { name: "Save" });
+    expect(allowed(page)).toEqual(["Shell", "MCP"]);
+    expect(save()).toBeNull();
+    await user.click(scope("Shell"));
+    await user.click(scope("MCP"));
+    expect(save()).toBeDisabled();
+    expect(
+      within(page).getByText("Select at least one permission."),
+    ).toBeVisible();
+    await user.click(scope("Browser"));
+    await user.click(within(page).getByRole("button", { name: "Save" }));
+    expect(lastGrant(engine)).toEqual([3, 8, undefined]);
+    await user.click(
+      within(page).getByRole("button", { name: "Undo changes" }),
+    );
+    expect(allowed(page)).toEqual(["Shell", "MCP"]);
+    expect(save()).toBeNull();
+  });
+
+  it("keeps a choice over a refresh, but not over a change elsewhere", async () => {
+    const user = userEvent.setup();
+    const engine = fakeEngine([studio]);
+    const { rerender } = render(<NodesPage engine={engine} />);
+    const page = await openPage(user, "Studio");
+    await user.click(within(page).getByRole("switch", { name: "Files" }));
+    rerender(
+      <NodesPage
+        engine={{ ...engine, nodes: [{ ...studio, online: false }] }}
+      />,
+    );
+    expect(allowed(page)).toEqual(["Shell", "Screen"]);
+    rerender(
+      <NodesPage engine={{ ...engine, nodes: [{ ...studio, scopes: 4 }] }} />,
+    );
+    expect(allowed(page)).toEqual(["Screen"]);
+    expect(within(page).queryByRole("button", { name: "Save" })).toBeNull();
+    expect(engine.grant).not.toHaveBeenCalled();
+  });
+
+  it("chooses the bots on a page of their own and sends only what changed", async () => {
+    const user = userEvent.setup();
+    // The roster does not hold bot 9 yet.
+    const engine = fakeEngine([{ ...studio, bot_ids: [2, 9] }]);
+    render(<NodesPage engine={engine} />);
+    const page = within(await openPage(user, "Studio"));
+    await user.click(page.getByRole("button", { name: /^2 bots ?Maple$/ }));
+    const inner = within(await findPage("Bots that may use it"));
+    const box = (name: string) => inner.getByRole("checkbox", { name });
     expect(box("All")).not.toBeChecked();
     expect(box("Maple")).toBeChecked();
-    expect(button("Save access")).toBeDisabled();
-
-    await user.click(box("Juniper"));
-    await user.click(button("Save access"));
-    expect(lastGrant(engine)).toEqual([3, 7, [1, 2]]);
-
-    await user.click(box("Juniper"));
-    expect(button("Save access")).toBeDisabled();
-    await user.click(box("Files"));
-    await user.click(button("Save access"));
-    expect(lastGrant(engine)).toEqual([3, 5, undefined]);
-
-    await user.click(box("Maple"));
-    await user.click(button("Save access"));
-    expect(lastGrant(engine)).toEqual([3, 5, []]);
+    await user.click(box("Atlas"));
+    await user.click(inner.getByRole("button", { name: "Save" }));
+    expect(lastGrant(engine)).toEqual([3, 7, [2, 3, 9]]);
 
     await user.click(box("All"));
     for (const { name } of BOTS) expect(box(name)).toBeChecked();
-    expect(engine.grant).toHaveBeenCalledTimes(3);
-    await user.click(button("Save access"));
+    await user.click(pageBack());
+    await waitFor(() => {
+      expect(screen.queryByRole("checkbox")).toBeNull();
+    });
+    // The choice went back with them, and nothing was asked or saved.
+    expect(
+      page.getByRole("button", { name: /^All bots ?Also bots/ }),
+    ).toHaveFocus();
+    await user.click(page.getByRole("switch", { name: "Files" }));
+    await user.click(page.getByRole("button", { name: "Save" }));
     expect(lastGrant(engine)).toEqual([3, 5, null]);
   });
 
-  it("leaves out one of all bots, and never takes every bot checked for All", async () => {
+  it("offers no bots on an engine that does not tell them", async () => {
     const user = userEvent.setup();
-    const engine = fakeEngine([studio]);
-    render(<NodesPage engine={engine} />);
-    await openDialog(user, "Studio", "Edit access");
-    await user.click(box("Maple"));
-    expect(box("All")).not.toBeChecked();
-    expect(box("Maple")).not.toBeChecked();
-    expect(box("Juniper")).toBeChecked();
-    expect(box("Atlas")).toBeChecked();
-    expect(engine.grant).not.toHaveBeenCalled();
-    await user.click(button("Save access"));
-    expect(lastGrant(engine)).toEqual([3, 7, [1, 3]]);
-
-    // A bot created later would not get the node.
-    await user.click(box("Maple"));
-    expect(box("All")).not.toBeChecked();
-    await user.click(button("Save access"));
-    expect(lastGrant(engine)).toEqual([3, 7, [1, 2, 3]]);
-  });
-
-  it("keeps a chosen bot that the roster does not hold yet", async () => {
-    const user = userEvent.setup();
-    const engine = fakeEngine([{ ...studio, bot_ids: [2, 9] }]);
-    render(<NodesPage engine={engine} />);
-    expect(row("Studio")).toHaveTextContent("2 bots");
-    await openDialog(user, "Studio", "Edit access");
-    await user.click(box("Atlas"));
-    await user.click(button("Save access"));
-    expect(lastGrant(engine)).toEqual([3, 7, [2, 3, 9]]);
-  });
-
-  it("keeps the choices over a refresh, but not over a change elsewhere", async () => {
-    const user = userEvent.setup();
-    const engine = fakeEngine([{ ...studio, bot_ids: [2] }]);
-    const { rerender } = render(<NodesPage engine={engine} />);
-    await openDialog(user, "Studio", "Edit access");
-    await user.click(box("Juniper"));
-
-    rerender(
+    render(
       <NodesPage
-        engine={{
-          ...engine,
-          nodes: [{ ...studio, bot_ids: [2], online: false }],
-        }}
+        engine={fakeEngine([
+          { id: 3, scopes: 7, online: true, name: "Studio" },
+        ])}
       />,
     );
-    expect(box("Juniper")).toBeChecked();
-
-    rerender(
-      <NodesPage
-        engine={{ ...engine, nodes: [{ ...studio, bot_ids: [3] }] }}
-      />,
-    );
-    await listShown();
-    await openDialog(user, "Studio", "Edit access");
-    expect(box("Juniper")).not.toBeChecked();
-    expect(box("Maple")).not.toBeChecked();
-    expect(box("Atlas")).toBeChecked();
+    const page = within(await openPage(user, "Studio"));
+    expect(page.getByRole("switch", { name: "Shell" })).toBeChecked();
+    expect(page.queryByText("Bots that may use it")).toBeNull();
   });
 
-  it("sends one save at a time and keeps the choices when it fails", async () => {
+  it("sends one save at a time and keeps the choice when it fails", async () => {
     const user = userEvent.setup();
     let answer: (saved: boolean) => void = () => undefined;
     const grant = vi.fn<NodesEngine["grant"]>(
@@ -563,235 +367,315 @@ describe("node bots", () => {
     );
     const engine = fakeEngine([studio], { grant });
     render(<NodesPage engine={engine} />);
-    await openDialog(user, "Studio", "Edit access");
-    await user.click(box("All"));
-    await user.click(box("Maple"));
-    await user.click(button("Save access"));
-    await user.click(button("Save access"));
+    const page = within(await openPage(user, "Studio"));
+    const files = page.getByRole("switch", { name: "Files" });
+    const save = () => page.getByRole("button", { name: "Save" });
+    await user.click(files);
+    await user.click(save());
+    await user.click(save());
     expect(grant).toHaveBeenCalledTimes(1);
-    expect(box("Maple")).toBeDisabled();
-
+    expect(files).toBeDisabled();
     await act(async () => {
       // It is seen here, so the engine need not show it.
       expect(grant.mock.lastCall?.[3]?.(MESSAGES.requestFailed)).toBe(true);
       answer(false);
       await Promise.resolve();
     });
-    expect(
-      within(dialogOf("Studio", "Edit access")).getByRole("alert"),
-    ).toHaveTextContent(MESSAGES.requestFailed);
-    expect(box("Maple")).toBeEnabled();
-    expect(box("Maple")).toBeChecked();
-    expect(button("Save access")).toHaveFocus();
+    expect(page.getByRole("alert")).toHaveTextContent(MESSAGES.requestFailed);
+    expect(files).toBeEnabled();
+    expect(files).not.toBeChecked();
+    expect(save()).toHaveFocus();
 
-    await user.click(button("Save access"));
-    expect(grant).toHaveBeenCalledTimes(2);
-    expect(lastGrant(engine)).toEqual([3, 7, [2]]);
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    // Leaving while it is being saved loses nothing and asks nothing. What
+    // goes wrong then is for the list to tell.
+    await user.click(save());
+    expect(page.queryByRole("alert")).toBeNull();
+    await user.click(pageBack());
+    await listShown();
+    expect(grant.mock.lastCall?.[3]?.(MESSAGES.requestFailed)).toBe(false);
   });
 
-  it.each([
-    ["a save", "Edit access", ["Screen", "Save access"]],
-    ["a withdrawal", "Details", ["Withdraw", "Withdraw scopes"]],
-  ] as const)(
-    "leaves the failure of %s to the engine once its dialog is closed",
-    async (_, view, [first, second]) => {
+  it.each(["a wide window", "a phone"])(
+    "asks before a choice is lost on %s",
+    async (on) => {
+      if (on === "a phone") onPhone();
       const user = userEvent.setup();
-      let answer: (saved: boolean) => void = () => undefined;
-      const grant = vi.fn<NodesEngine["grant"]>(
-        () =>
-          new Promise((resolve) => {
-            answer = resolve;
-          }),
-      );
-      const engine = fakeEngine([studio], { grant });
+      const engine = fakeEngine([studio]);
       render(<NodesPage engine={engine} />);
-      await openDialog(user, "Studio", view);
-      await user.click(view === "Details" ? button(first) : box(first));
-      await user.click(button(second));
-      // The save goes on, so closing meanwhile has nothing to ask.
-      if (view === "Details") await user.click(button("Cancel"));
-      await closeDialog(user);
-      await act(async () => {
-        expect(grant.mock.lastCall?.[3]?.(MESSAGES.requestFailed)).toBe(false);
-        answer(false);
-        await Promise.resolve();
+      const page = await openPage(user, "Studio");
+      await user.click(within(page).getByRole("switch", { name: "Files" }));
+      await user.keyboard("{Escape}");
+      await user.click(screen.getByRole("button", { name: "Keep editing" }));
+      expect(allowed(page)).toEqual(["Shell", "Screen"]);
+      await user.click(pageBack());
+      await user.click(screen.getByRole("button", { name: "Discard" }));
+      await listShown();
+      await waitFor(() => {
+        expect(opener("Studio")).toHaveFocus();
       });
-
-      // Neither the refused choice nor its failure comes back.
-      await openDialog(user, "Studio", "Edit access");
-      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-      expect(box("Screen")).toBeChecked();
-      expect(box("Screen")).toBeEnabled();
-      expect(grant).toHaveBeenCalledTimes(1);
+      expect(allowed(await openPage(user, "Studio"))).toEqual([
+        "Shell",
+        "Files",
+        "Screen",
+      ]);
+      expect(engine.grant).not.toHaveBeenCalled();
     },
   );
 
-  it("keeps the bots when the scopes are withdrawn and approved again", async () => {
+  it("tells what the node does not offer of what it may do", async () => {
+    const user = userEvent.setup();
+    const node = { ...studio, scopes: 17, effective: 1, supported: 31 };
+    const engine = fakeEngine([node]);
+    const { rerender } = render(<NodesPage engine={engine} />);
+    const hint = /not offering MCP/;
+    // The list keeps to the short form.
+    expect(row("Studio")).toHaveTextContent("Not available: MCP");
+    expect(screen.queryByText(hint)).toBeNull();
+    await openPage(user, "Studio");
+    expect(screen.getByText(hint)).toBeVisible();
+    for (const change of [
+      { effective: 17 },
+      { effective: 0, online: false },
+      { scopes: 1 },
+    ]) {
+      rerender(
+        <NodesPage engine={{ ...engine, nodes: [{ ...node, ...change }] }} />,
+      );
+      expect(screen.queryByText(hint)).toBeNull();
+      expect(row("Studio")).not.toHaveTextContent("Not available");
+    }
+  });
+
+  it("stays readable but unchangeable while offline", async () => {
+    const user = userEvent.setup();
+    render(
+      <NodesPage
+        engine={fakeEngine([studio, { ...attic, scopes: 0 }], {
+          status: "offline",
+          error: MESSAGES.unreachable,
+          renameNode: vi.fn(() => Promise.resolve(true)),
+        })}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Add node" })).toBeDisabled();
+    // The lost connection has its own notice; it is no failure of this page.
+    expect(screen.queryByRole("alert")).toBeNull();
+    for (const [name, buttons] of [
+      ["Studio", ["Rename", WITHDRAW, "Revoke"]],
+      ["Attic", ["Rename", "Revoke", "Approve node"]],
+    ] as const) {
+      const page = within(await openPage(user, name));
+      for (const control of page.getAllByRole("switch")) {
+        expect(control).toBeDisabled();
+      }
+      for (const button of buttons) {
+        expect(page.getByRole("button", { name: button })).toBeDisabled();
+      }
+      // Its last known state may be stale by now, so it is not repeated.
+      expect(page.queryByText("Online")).toBeNull();
+      expect(page.getByText("Unknown")).toBeVisible();
+      await user.click(pageBack());
+      await listShown();
+    }
+  });
+});
+
+describe("taking a node away", () => {
+  it("withdraws on the second press and keeps the bots for the next approval", async () => {
     const user = userEvent.setup();
     const limited = { ...studio, bot_ids: [2] };
     const engine = fakeEngine([limited]);
     const { rerender } = render(<NodesPage engine={engine} />);
-    await openDialog(user, "Studio", "Details");
-    await user.click(button("Withdraw"));
-    await user.click(button("Withdraw scopes"));
+    const page = await openPage(user, "Studio");
+    await user.click(within(page).getByRole("button", { name: WITHDRAW }));
+    expect(engine.grant).not.toHaveBeenCalled();
+    await confirmed(user, WITHDRAW);
     expect(lastGrant(engine)).toEqual([3, 0, undefined]);
 
     rerender(
       <NodesPage engine={{ ...engine, nodes: [{ ...limited, scopes: 0 }] }} />,
     );
-    // The details stay, with nothing left in them to withdraw.
-    const details = dialogOf("Studio", "Details");
-    expect(
-      within(details).queryByRole("button", { name: /^Withdraw/ }),
-    ).not.toBeInTheDocument();
-    await waitFor(() => {
-      expect(details).toContainElement(document.activeElement as HTMLElement);
-    });
-    await closeDialog(user);
-    await openDialog(user, "Studio", "Review");
-    expect(box("All")).not.toBeChecked();
-    expect(box("Maple")).toBeChecked();
-    await user.click(button("Approve node"));
+    // The page stays, with nothing left on it to withdraw.
+    expect(within(page).queryByRole("button", { name: WITHDRAW })).toBeNull();
+    expect(page).toContainElement(document.activeElement as HTMLElement);
+    await user.click(
+      within(page).getByRole("button", { name: "Approve node" }),
+    );
     expect(lastGrant(engine)).toEqual([3, 7, undefined]);
   });
 
-  it("offers no bots on an engine that does not tell them", async () => {
+  it("revokes on the second press and keeps the focus in the list", async () => {
     const user = userEvent.setup();
-    render(
+    const engine = fakeEngine([studio, attic]);
+    const { rerender } = render(<NodesPage engine={engine} />);
+    const page = await openPage(user, "Attic");
+    await user.click(within(page).getByRole("button", { name: "Revoke" }));
+    expect(engine.revoke).not.toHaveBeenCalled();
+    await confirmed(user, "Revoke");
+    expect(engine.revoke).toHaveBeenCalledExactlyOnceWith(4);
+
+    // A refusal shows where it was asked for.
+    rerender(
+      <NodesPage engine={{ ...engine, error: MESSAGES.requestFailed }} />,
+    );
+    expect(within(page).getByRole("alert")).toHaveTextContent(
+      MESSAGES.requestFailed,
+    );
+
+    rerender(
       <NodesPage
-        engine={fakeEngine([
-          { id: 3, scopes: 7, online: true, name: "Studio" },
-          { id: 4, scopes: 0, online: true, name: "Attic" },
-        ])}
+        engine={{
+          ...engine,
+          nodes: [studio],
+          devices: engine.devices.filter(({ id }) => id !== 4),
+        }}
       />,
     );
-    expect(
-      screen.queryByRole("group", { name: "Allowed bots" }),
-    ).not.toBeInTheDocument();
-    for (const [name, view] of [
-      ["Studio", "Edit access"],
-      ["Attic", "Review"],
-    ] as const) {
-      await openDialog(user, name, view);
-      expect(box("Shell")).toBeChecked();
-      expect(
-        screen.queryByRole("group", { name: "Bot access" }),
-      ).not.toBeInTheDocument();
-      await closeDialog(user);
-    }
+    await listShown();
+    await waitFor(() => {
+      expect(document.body).not.toHaveFocus();
+      expect(document.activeElement).toContainElement(
+        screen.getByRole("list", { name: "Connected computers" }),
+      );
+    });
   });
 });
 
-describe("node links", () => {
-  const studio = { id: 3, scopes: 7, online: true, name: "Studio" };
-  const attic = { id: 4, scopes: 7, online: true, name: "Attic" };
+describe("the name and the facts of a node", () => {
+  const nameField = () => screen.getByRole("textbox", { name: "Node name" });
 
-  it("opens one dialog at a time and goes through them with Back and Forward", async () => {
-    onPhone();
+  it("renames in place: Escape keeps the old name, Enter saves", async () => {
     const user = userEvent.setup();
-    const engine = fakeEngine([studio, attic]);
-    render(<NodesPage engine={engine} />);
-    await openDialog(user, "Studio", "Details");
-    expect(window.location.pathname).toBe("/settings/nodes/3");
-    window.history.back();
-    await listShown();
-    await waitFor(() => {
-      expect(opener("Studio", "Details")).toHaveFocus();
-    });
+    const renameNode = vi.fn(() => Promise.resolve(true));
+    render(<NodesPage engine={fakeEngine([studio], { renameNode })} />);
+    const page = within(await openPage(user, "Studio"));
+    const rename = () => page.getByRole("button", { name: "Rename" });
+    await user.click(rename());
+    expect(nameField()).toHaveValue("Studio");
+    await user.type(nameField(), "{End} two{Escape}");
+    // The page itself closes with the next one only.
+    expect(rename()).toHaveFocus();
+    expect(renameNode).not.toHaveBeenCalled();
 
-    await openDialog(user, "Studio", "Edit access");
-    expect(window.location.pathname).toBe("/settings/nodes/3/scopes");
-    expect(screen.getAllByRole("dialog", { hidden: true })).toHaveLength(1);
-    await user.click(screen.getByRole("checkbox", { name: "Files" }));
-    window.history.back();
-    await listShown();
+    await user.click(rename());
+    await user.type(nameField(), "{End} two{Enter}");
+    expect(renameNode).toHaveBeenCalledExactlyOnceWith(
+      3,
+      "Studio two",
+      expect.any(Function),
+    );
     await waitFor(() => {
-      expect(opener("Studio", "Edit access")).toHaveFocus();
+      expect(rename()).toHaveFocus();
     });
-    window.history.forward();
-    // The choice made before is still there, and still not saved.
-    expect(
-      await screen.findByRole("checkbox", { name: "Files" }),
-    ).not.toBeChecked();
-    expect(dialogOf("Studio", "Edit access")).toBeVisible();
-    expect(engine.grant).not.toHaveBeenCalled();
-
-    // It is a choice for that node only.
-    await discardDialog(user);
-    await openDialog(user, "Attic", "Edit access");
-    expect(screen.getByRole("checkbox", { name: "Files" })).toBeChecked();
   });
 
-  it.each([
-    ["Cancel", "a wide window"],
-    ["Close", "a wide window"],
-    ["Escape", "a wide window"],
-    ["Close", "a phone"],
-    ["Escape", "a phone"],
-  ])("discards the choices with %s on %s", async (way, on) => {
-    if (on === "a phone") onPhone();
+  it("keeps a refused name with its reason, and saves one on the way out", async () => {
     const user = userEvent.setup();
-    const engine = fakeEngine([
-      { ...studio, bot_ids: null },
-      { ...attic, bot_ids: null },
-    ]);
-    render(<NodesPage engine={engine} />);
-    const edit = within(await openDialog(user, "Attic", "Edit access"));
-    await user.click(edit.getByRole("checkbox", { name: "Files" }));
-    await user.click(edit.getByRole("checkbox", { name: "All" }));
-    if (way === "Escape") await user.keyboard("{Escape}");
-    else await user.click(edit.getByRole("button", { name: way }));
-    if (way !== "Cancel") {
-      // Only Cancel says that they go; the others ask first.
-      await user.click(screen.getByRole("button", { name: "Keep editing" }));
-      expect(edit.getByRole("checkbox", { name: "Files" })).not.toBeChecked();
-      await user.keyboard("{Escape}");
-      await user.click(screen.getByRole("button", { name: "Discard" }));
+    let answer: (saved: boolean) => void = () => undefined;
+    const renameNode = vi.fn<NonNullable<NodesEngine["renameNode"]>>(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    render(<NodesPage engine={fakeEngine([studio], { renameNode })} />);
+    const page = within(await openPage(user, "Studio"));
+    await user.click(page.getByRole("button", { name: "Rename" }));
+    await user.type(nameField(), "{End} two{Enter}");
+    await act(async () => {
+      expect(renameNode.mock.lastCall?.[2]?.(MESSAGES.requestFailed)).toBe(
+        true,
+      );
+      answer(false);
+      await Promise.resolve();
+    });
+    expect(nameField()).toHaveValue("Studio two");
+    expect(page.getByRole("alert")).toHaveTextContent(MESSAGES.requestFailed);
+
+    await user.type(nameField(), " more");
+    await user.click(pageBack());
+    await listShown();
+    expect(renameNode).toHaveBeenCalledTimes(2);
+    // Nobody sees it here any more, so the engine shows it.
+    expect(renameNode.mock.lastCall?.[2]?.(MESSAGES.requestFailed)).toBe(false);
+  });
+
+  it("tells where and when the computer was last seen", async () => {
+    const user = userEvent.setup();
+    render(
+      <NodesPage
+        engine={fakeEngine(
+          [
+            { id: 4, scopes: 7, online: true, hostname: "studio.example" },
+            { id: 5, scopes: 7, online: false },
+          ],
+          {
+            devices: [
+              BROWSER,
+              device({
+                id: 4,
+                last_ip: "192.0.2.4",
+                last_connected_at: CONNECTED,
+              }),
+              device({ id: 5, last_ip: "192.0.2.5" }),
+            ],
+          },
+        )}
+      />,
+    );
+    expect(screen.queryByText("192.0.2.4")).toBeNull();
+    const seen = await openPage(user, "studio.example");
+    expect(within(seen).getByText("Online")).toBeVisible();
+    expect(within(seen).getByText("192.0.2.4")).toBeVisible();
+    for (const time of [CONNECTED, PAIRED]) {
+      expect(
+        seen.querySelector(`time[datetime="${new Date(time).toISOString()}"]`),
+      ).toBeInTheDocument();
     }
+    await user.click(pageBack());
+    await listShown();
+    // Never connected: the address is where it paired from.
+    const quiet = within(await openPage(user, "Unnamed node"));
+    expect(quiet.getByText("Paired from")).toBeVisible();
+    expect(quiet.getByText("No connection recorded")).toBeVisible();
+  });
+});
+
+describe("links to a node", () => {
+  it.each([
+    ["/settings/nodes/3", 7],
+    ["/settings/nodes/3", 0],
+    // The former addresses of its access lead to the same page.
+    ["/settings/nodes/3/scopes", 7],
+    ["/settings/nodes/3/scopes", 0],
+  ])("opens %s of a node with the scopes %i", async (path, scopes) => {
+    window.history.replaceState(null, "", path);
+    const user = userEvent.setup();
+    const engine = fakeEngine([{ ...studio, scopes }, attic]);
+    render(<NodesPage engine={engine} />);
+    expect(await findPage("Studio")).toBeVisible();
+    expect(window.location.pathname).toBe(path);
+    expect(engine.grant).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
     await listShown();
     await waitFor(() => {
-      expect(opener("Attic", "Edit access")).toHaveFocus();
+      expect(opener("Studio")).toHaveFocus();
     });
-    expect(engine.grant).not.toHaveBeenCalled();
-
-    await openDialog(user, "Attic", "Edit access");
-    expect(screen.getByRole("checkbox", { name: "Files" })).toBeChecked();
-    expect(screen.getByRole("checkbox", { name: "All" })).toBeChecked();
-    expect(screen.getByRole("button", { name: "Save access" })).toBeDisabled();
   });
 
-  it("does not bring back a withdraw confirmation with the details", async () => {
+  it("goes back and forth on a phone", async () => {
     onPhone();
     const user = userEvent.setup();
-    render(<NodesPage engine={fakeEngine([studio])} />);
-    await openDialog(user, "Studio", "Details");
-    const withdraw = () => screen.queryByRole("button", { name: "Withdraw" });
-    const confirmation = () =>
-      screen.queryByRole("button", { name: "Withdraw scopes" });
-    await user.click(screen.getByRole("button", { name: "Withdraw" }));
-    expect(confirmation()).toBeVisible();
-    // It covers the button, and is not in the address.
-    expect(withdraw()).not.toBeInTheDocument();
+    render(<NodesPage engine={fakeEngine([studio, attic])} />);
+    await openPage(user, "Studio");
     expect(window.location.pathname).toBe("/settings/nodes/3");
-
     window.history.back();
     await listShown();
     window.history.forward();
-    await waitFor(() => {
-      expect(withdraw()).toBeVisible();
-    });
-    expect(confirmation()).not.toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "Withdraw" }));
-    await user.keyboard("{Escape}");
-    await closeDialog(user);
-    await openDialog(user, "Studio", "Details");
-    expect(withdraw()).toBeVisible();
-    expect(confirmation()).not.toBeInTheDocument();
+    expect(await findPage("Studio")).toBeVisible();
   });
 
-  it("leaves the address of a node only once both lists lack it", () => {
+  it("leaves the address of a node only once both lists lack it", async () => {
     window.history.replaceState(null, "", "/settings/nodes/3");
     const { rerender } = render(
       <NodesPage engine={fakeEngine([], { devices: [] })} />,
@@ -804,61 +688,7 @@ describe("node links", () => {
     rerender(<NodesPage engine={fakeEngine([attic], { status: "offline" })} />);
     expect(window.location.pathname).toBe("/settings/nodes/3");
     rerender(<NodesPage engine={fakeEngine([attic])} />);
-    expect(window.location.pathname).toBe(LIST);
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  });
-
-  it("opens a linked node once its list loads and keeps it over a refresh", async () => {
-    window.history.replaceState(null, "", "/settings/nodes/4/scopes");
-    const user = userEvent.setup();
-    const { rerender } = render(
-      <NodesPage engine={fakeEngine([], { devices: [] })} />,
-    );
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    rerender(<NodesPage engine={fakeEngine([studio, attic])} />);
-    const dialog = dialogOf("Attic", "Edit access");
-    const files = within(dialog).getByRole("checkbox", { name: "Files" });
-    await user.click(files);
-    rerender(
-      <NodesPage engine={fakeEngine([studio, { ...attic, online: false }])} />,
-    );
-    expect(dialogOf("Attic", "Edit access")).toBe(dialog);
-    expect(files).not.toBeChecked();
-    expect(files).toHaveFocus();
-
-    // Nothing here opened it, so the list takes its place in the history.
-    await discardDialog(user);
-    await waitFor(() => {
-      expect(opener("Attic", "Edit access")).toHaveFocus();
-    });
-  });
-
-  it.each([
-    ["/settings/nodes/3", 7, "Details · Studio"],
-    ["/settings/nodes/3", 0, "Details · Studio"],
-    ["/settings/nodes/3/scopes", 7, "Edit access · Studio"],
-    ["/settings/nodes/3/scopes", 0, "Review access · Studio"],
-  ])("opens %s of a node with the scopes %i as %s", (path, scopes, name) => {
-    window.history.replaceState(null, "", path);
-    const engine = fakeEngine([{ ...studio, scopes }, attic]);
-    render(<NodesPage engine={engine} />);
-    expect(screen.getAllByRole("dialog")).toEqual([
-      screen.getByRole("dialog", { name }),
-    ]);
-    expect(window.location.pathname).toBe(path);
-    expect(engine.grant).not.toHaveBeenCalled();
-  });
-
-  it("closes linked scopes once another device changes the grant", async () => {
-    window.history.replaceState(null, "", "/settings/nodes/3/scopes");
-    const engine = fakeEngine([studio]);
-    const { rerender } = render(<NodesPage engine={engine} />);
-    expect(screen.getByRole("button", { name: "Save access" })).toBeVisible();
-    rerender(
-      <NodesPage engine={{ ...engine, nodes: [{ ...studio, scopes: 4 }] }} />,
-    );
     await listShown();
-    expect(allowedScopes(row("Studio"))).toEqual(["Screen"]);
   });
 });
 
@@ -881,16 +711,12 @@ describe("a node linked with the device that set it up", () => {
       ],
     });
 
-  it("keeps the current device's node in the regular list outside the desktop app", async () => {
+  it("is an ordinary node outside the desktop app", async () => {
     const user = userEvent.setup();
     render(<NodesPage engine={linked(studio, BROWSER.id)} />);
     expect(screen.queryByRole("region", { name: "This computer" })).toBeNull();
-    await user.click(
-      within(row("Studio")).getByRole("button", { expanded: false }),
-    );
-    expect(opener("Studio", "Details")).toBeVisible();
-    await openDialog(user, "Studio", "Edit access");
-    expect(window.location.pathname).toBe(`${LIST}/3/scopes`);
+    const page = await openPage(user, "Studio");
+    expect(allowed(page)).toEqual(["Shell", "Files"]);
   });
 
   describe("in the desktop app on the linked computer", () => {
@@ -955,7 +781,7 @@ describe("a node linked with the device that set it up", () => {
       const change = local.getByRole("button", { name: /access|review/iu });
       expect(change).toHaveAccessibleName("Change access");
       await user.click(change);
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(queryPage("Studio")).toBeNull();
       expect(window.location.pathname).toBe(`${LIST}/3/scopes`);
       // Only the server allows Shell. It isn't already shared.
       const shell = local.getByRole("checkbox", { name: "Shell" });
@@ -978,18 +804,20 @@ describe("a node linked with the device that set it up", () => {
       });
     });
 
-    it("keeps rename, withdrawal and revocation in the linked node's details", async () => {
+    it("keeps rename, withdrawal and revocation on the page of its own node", async () => {
       const user = userEvent.setup();
       const renameNode = vi.fn(() => Promise.resolve(true));
       const engine = { ...linked(studio, BROWSER.id), renameNode };
       window.history.replaceState(null, "", `${LIST}/3`);
       render(<NodesPage engine={engine} />);
-      const details = within(dialogOf("Studio", "Details"));
+      const details = within(await findPage("Studio"));
+      await user.click(details.getByRole("button", { name: "Rename" }));
       await user.type(
         details.getByRole("textbox", { name: "Node name" }),
-        " two",
+        "{End} two",
       );
-      await closeDialog(user);
+      await user.click(pageBack());
+      await listShown();
       expect(renameNode).toHaveBeenCalledExactlyOnceWith(
         studio.id,
         "Studio two",
@@ -1000,14 +828,24 @@ describe("a node linked with the device that set it up", () => {
         expect(button).toHaveFocus();
       });
       await user.click(button);
-      const reopened = within(dialogOf("Studio", "Details"));
-      expect(reopened.getByRole("button", { name: "Withdraw" })).toBeEnabled();
+      const reopened = within(await findPage("Studio"));
+      // The app asks its user about its access, in its own form.
+      expect(reopened.queryByRole("switch")).not.toBeInTheDocument();
+      expect(reopened.getByRole("button", { name: WITHDRAW })).toBeEnabled();
       await user.click(reopened.getByRole("button", { name: "Revoke" }));
-      const confirm = screen.getByRole("dialog", { name: "Revoke Studio?" });
       expect(engine.revoke).not.toHaveBeenCalled();
-      await user.click(within(confirm).getByRole("button", { name: "Revoke" }));
+      await confirmed(user, "Revoke");
       expect(engine.revoke).toHaveBeenCalledExactlyOnceWith(studio.id);
       expect(run).not.toHaveBeenCalled();
+
+      await user.click(reopened.getByRole("button", { name: /^Edit access/ }));
+      expect(window.location.pathname).toBe(`${LIST}/3/scopes`);
+      expect(
+        await computer().findByRole("button", { name: "Apply changes" }),
+      ).toBeVisible();
+      await waitFor(() => {
+        expect(queryPage("Studio")).toBeNull();
+      });
     });
 
     it("waits for the app to identify a linked node before showing its access form", async () => {
@@ -1016,13 +854,13 @@ describe("a node linked with the device that set it up", () => {
       render(<NodesPage engine={engine} />);
       // Before the first computer_info promise resolves, neither list
       // identifies Studio as this computer. Don't flash a server editor.
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(queryPage("Studio")).toBeNull();
       const local = computer();
       expect(
         await local.findByRole("button", { name: "Apply changes" }),
       ).toBeVisible();
       expect(screen.getByText("Studio")).toBe(local.getByText("Studio"));
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(queryPage("Studio")).toBeNull();
       expect(engine.grant).not.toHaveBeenCalled();
       expect(run).not.toHaveBeenCalled();
     });
@@ -1048,7 +886,7 @@ describe("a node linked with the device that set it up", () => {
       const review = local.getByRole("button", { name: /access|review/iu });
       expect(review).toHaveAccessibleName("Review access");
       await user.click(review);
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(queryPage("Studio")).toBeNull();
       const apply = local.getByRole("button", { name: "Apply changes" });
       expect(apply).toBeDisabled();
       const files = local.getByRole("checkbox", { name: "Files" });
@@ -1083,13 +921,13 @@ describe("a node linked with the device that set it up", () => {
         window.history.replaceState(null, "", `${LIST}/3/scopes`);
         const engine = linked({ ...studio, scopes }, BROWSER.id);
         render(<NodesPage engine={engine} />);
-        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        expect(queryPage("Studio")).toBeNull();
         const local = computer();
         const permissions = await local.findByRole("group", {
           name: "Permissions",
         });
         expect(permissions).toHaveFocus();
-        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        expect(queryPage("Studio")).toBeNull();
         expect(window.location.pathname).toBe(`${LIST}/3/scopes`);
         await user.click(local.getByRole("checkbox", { name: "Shell" }));
         await user.click(local.getByRole("button", { name: "Cancel" }));
@@ -1103,17 +941,17 @@ describe("a node linked with the device that set it up", () => {
       },
     );
 
-    it("edits another paired computer's grant in the server dialog", async () => {
+    it("edits another paired computer's grant on its page", async () => {
       const user = userEvent.setup();
       const engine = linked(studio);
       snapshot = { ...stopped, node_id: 4 };
       render(<NodesPage engine={engine} />);
       await computer().findByText("Attic");
-      const edit = within(await openDialog(user, "Studio", "Edit access"));
-      const shell = edit.getByRole("checkbox", { name: "Shell" });
+      const edit = within(await openPage(user, "Studio"));
+      const shell = edit.getByRole("switch", { name: "Shell" });
       expect(shell).toBeChecked();
       await user.click(shell);
-      await user.click(edit.getByRole("button", { name: "Save access" }));
+      await user.click(edit.getByRole("button", { name: "Save" }));
       expect(lastGrant(engine)).toEqual([studio.id, 2, undefined]);
       expect(run).not.toHaveBeenCalled();
     });
@@ -1123,14 +961,15 @@ describe("a node linked with the device that set it up", () => {
     const user = userEvent.setup();
     render(<NodesPage engine={linked(studio)} />);
     const start = "Start it from the Croffle menu on that computer.";
-    const attic = await openDialog(user, "Attic", "Details");
-    expect(within(attic).queryByText(start)).not.toBeInTheDocument();
-    await closeDialog(user);
-    const details = await openDialog(user, "Studio", "Details");
-    expect(within(details).getByText(start)).toBeVisible();
+    const other = within(await openPage(user, "Attic"));
+    expect(other.queryByText(start)).toBeNull();
+    await user.click(pageBack());
+    await listShown();
+    const page = within(await openPage(user, "Studio"));
+    expect(page.getByText(start)).toBeVisible();
     expect(
-      screen.queryByRole("button", { name: /start|set up/iu, hidden: true }),
-    ).not.toBeInTheDocument();
+      page.getByRole("button", { name: "Open device Safari on macOS" }),
+    ).toBeVisible();
   });
 
   it("tells which granted scopes its computer does not offer", async () => {
@@ -1138,433 +977,54 @@ describe("a node linked with the device that set it up", () => {
     const online = { ...studio, effective: 2, online: true };
     const { rerender } = render(<NodesPage engine={linked(online)} />);
     const note = "Unavailable on that computer: Shell.";
-    const short = "Not available: Shell";
-    expect(row("Studio")).toHaveTextContent(short);
+    expect(row("Studio")).toHaveTextContent("Not available: Shell");
     // Paired by hand, it may lack a scope for other reasons.
-    expect(row("Attic")).not.toHaveTextContent(short);
-    for (const view of ["Details", "Edit access"] as const) {
-      const attic = await openDialog(user, "Attic", view);
-      expect(within(attic).queryByText(note)).not.toBeInTheDocument();
-      await closeDialog(user);
-      const dialog = await openDialog(user, "Studio", view);
-      expect(within(dialog).getByText(note)).toBeVisible();
-      await closeDialog(user);
-    }
-
-    await openDialog(user, "Studio", "Details");
+    expect(row("Attic")).not.toHaveTextContent("Not available");
+    await openPage(user, "Studio");
+    expect(screen.getByText(note)).toBeVisible();
     rerender(<NodesPage engine={linked({ ...online, scopes: 2 })} />);
-    expect(dialogOf("Studio", "Details")).toBeVisible();
-    expect(screen.queryByText(note)).not.toBeInTheDocument();
-    expect(listBehind()).not.toHaveTextContent(short);
+    expect(screen.queryByText(note)).toBeNull();
   });
 });
 
-describe("node list", () => {
-  it.each<{
-    node: NodeInfo;
-    name: string;
-  }>([
-    {
-      node: { id: 3, name: "Studio", scopes: 0, online: true },
-      name: "Studio Pending approval",
-    },
-    {
-      node: { id: 3, name: "Studio", scopes: 0, online: false },
-      name: "Studio Pending approval Offline",
-    },
-    {
-      node: { id: 3, name: "Studio", scopes: 7, online: true },
-      name: "Studio Approved Online · Shell, Files, Screen",
-    },
-    {
-      node: {
-        id: 3,
-        name: "Studio",
-        scopes: 7,
-        online: false,
-        bot_ids: [1, 2],
-      },
-      name: "Studio Approved Offline · Shell, Files, Screen · 2 bots",
-    },
-    {
-      node: {
-        id: 3,
-        name: "Studio",
-        scopes: 16,
-        online: true,
-        effective: 0,
-        bot_ids: null,
-      },
-      name: "Studio Approved Online · MCP · All bots, including new ones Not available: MCP",
-    },
-  ])("$name includes its full visible summary", async ({ node, name }) => {
-    const user = userEvent.setup();
-    render(<NodesPage engine={fakeEngine([node])} />);
-    const disclosure = within(row("Studio")).getByRole("button", {
-      expanded: false,
-    });
-    expect(disclosure).toHaveAccessibleName(name);
-    await user.click(disclosure);
-    expect(disclosure).toHaveAccessibleName(name);
-    expect(disclosure).toHaveAttribute("aria-expanded", "true");
-  });
+describe("the nodes among the devices", () => {
+  const DEVICES = "/settings/devices";
+  const page = (engine: NodesEngine) => (
+    <InSettings>
+      <DeviceNodes engine={engine} bots={BOTS} currentId={BROWSER.id} />
+    </InSettings>
+  );
 
-  it("separates connected and pending nodes and acts on the right one of equal names", async () => {
-    // Numbered in the engine's order, so approving one renames neither.
+  it("lists them all, and opens and closes each over Devices", async () => {
+    window.history.replaceState(null, "", DEVICES);
     const user = userEvent.setup();
-    const engine = fakeEngine([
-      { id: 2, scopes: 7, online: true, name: "Studio" },
-      { id: 3, scopes: 7, online: true, hostname: "studio.example" },
-      { id: 9, scopes: 0, online: true, name: "Studio" },
-    ]);
-    const { rerender } = render(<NodesPage engine={engine} />);
-    const connectedList = within(
-      screen.getByRole("region", { name: "Connected computers" }),
-    ).getByRole("list", { name: "Connected computers" });
-    const pendingList = within(
-      screen.getByRole("region", { name: "Pending approval" }),
-    ).getByRole("list", { name: "Pending approval" });
-    expect(screen.getAllByRole("list")).toEqual([pendingList, connectedList]);
-    const connected = within(connectedList);
-    const pending = within(pendingList);
-    expect(connected.getByRole("group", { name: "Studio (1)" })).toBeVisible();
+    render(page(fakeEngine([studio, { ...attic, scopes: 0 }])));
     expect(
-      connected.getByRole("group", { name: "studio.example" }),
-    ).toBeVisible();
-    expect(
-      connected.queryByRole("group", { name: "Studio (2)" }),
-    ).not.toBeInTheDocument();
-    expect(pending.getByRole("group", { name: "Studio (2)" })).toBeVisible();
-    expect(
-      pending.queryByRole("group", { name: "Studio (1)" }),
-    ).not.toBeInTheDocument();
-
-    await openDialog(user, "Studio (2)", "Review");
-    await user.click(screen.getByRole("button", { name: "Approve node" }));
-    expect(lastGrant(engine)).toEqual([9, 7, undefined]);
-    await closeDialog(user);
-
-    const details = within(await openDialog(user, "Studio (1)", "Details"));
-    await user.click(details.getByRole("button", { name: "Withdraw" }));
-    await user.click(screen.getByRole("button", { name: "Withdraw scopes" }));
-    expect(lastGrant(engine)).toEqual([2, 0, undefined]);
-
-    // The confirmation gives way to Revoke once the engine reports it.
-    rerender(
-      <NodesPage
-        engine={{
-          ...engine,
-          nodes: engine.nodes.map((node) =>
-            node.id === 2 ? { ...node, scopes: 0 } : node,
-          ),
-        }}
-      />,
-    );
-    expect(dialogOf("Studio (1)", "Details")).toBeVisible();
-    await user.click(details.getByRole("button", { name: "Revoke" }));
-    await user.click(
-      within(
-        screen.getByRole("dialog", { name: "Revoke Studio (1)?" }),
-      ).getByRole("button", { name: "Revoke" }),
-    );
-    expect(engine.revoke).toHaveBeenCalledExactlyOnceWith(2);
-  });
-
-  it("never shows a node's ID, also without a name", async () => {
-    const user = userEvent.setup();
-    render(
-      <NodesPage
-        engine={fakeEngine(
-          [
-            { id: 90817, scopes: 7, online: true },
-            { id: 90818, scopes: 0, online: true },
-          ],
-          { renameNode: vi.fn(() => Promise.resolve(true)) },
-        )}
-      />,
-    );
-    expect(row("Unnamed node (2)")).toHaveTextContent("Pending approval");
-    const details = within(
-      await openDialog(user, "Unnamed node (1)", "Details"),
-    );
-    expect(details.getByRole("textbox", { name: "Node name" })).toBeVisible();
-    // Neither in the text nor in a label or placeholder.
-    expect(document.body.innerHTML).not.toMatch(/9081[78]/);
-
-    await user.click(details.getByRole("button", { name: "Withdraw" }));
-    expect(document.body.innerHTML).not.toMatch(/9081[78]/);
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
-
-    await user.click(details.getByRole("button", { name: "Revoke" }));
-    expect(
-      screen.getByRole("dialog", { name: "Revoke Unnamed node (1)?" }),
-    ).toBeVisible();
-    expect(document.body.innerHTML).not.toMatch(/9081[78]/);
-  });
-
-  it("keeps grants and removal in their own dialogs", async () => {
-    const user = userEvent.setup();
-    const engine = fakeEngine(
-      [
-        { id: 3, scopes: 7, online: true, name: "Studio", bot_ids: null },
-        { id: 4, scopes: 0, online: true, name: "Attic", bot_ids: null },
-      ],
-      { renameNode: vi.fn(() => Promise.resolve(true)) },
-    );
-    render(<NodesPage engine={engine} />);
-    const expectPlainList = () => {
-      const list = within(listBehind());
-      for (const role of ["checkbox", "textbox"]) {
-        expect(list.queryByRole(role, { hidden: true })).toBeNull();
-      }
-    };
-    expectPlainList();
-
-    const removals = (dialog: HTMLElement) =>
-      within(dialog)
-        .queryAllByRole("button", { name: /^(Withdraw|Revoke)/ })
-        .map((button) => button.textContent)
-        .sort();
-    for (const [name, view, offered] of [
-      ["Studio", "Details", ["Revoke", "Withdraw"]],
-      ["Studio", "Edit access", []],
-      // Nothing is granted yet, so there is nothing to withdraw.
-      ["Attic", "Details", ["Revoke"]],
-      ["Attic", "Review", []],
-    ] as const) {
-      const dialog = await openDialog(user, name, view);
-      expect(screen.getAllByRole("dialog", { hidden: true })).toEqual([dialog]);
-      expect(removals(dialog)).toEqual(offered);
-      // Each does its own part: facts and removal, or scopes and bots.
-      const role = view === "Details" ? "textbox" : "checkbox";
-      const other = view === "Details" ? "checkbox" : "textbox";
-      expect(within(dialog).queryAllByRole(role)).not.toEqual([]);
-      expect(within(dialog).queryAllByRole(other)).toEqual([]);
-      expectPlainList();
-      await closeDialog(user);
-    }
-    expect(engine.grant).not.toHaveBeenCalled();
-    expect(engine.revoke).not.toHaveBeenCalled();
-  });
-
-  it("gives an unsaved name the first Escape and the dialog the next", async () => {
-    const user = userEvent.setup();
-    const renameNode = vi.fn(() => Promise.resolve(true));
-    render(
-      <NodesPage
-        engine={fakeEngine(
-          [{ id: 3, scopes: 7, online: true, name: "Studio" }],
-          { renameNode },
-        )}
-      />,
-    );
-    const details = within(await openDialog(user, "Studio", "Details"));
-    const field = details.getByRole("textbox", { name: "Node name" });
-    await user.type(field, " two{Escape}");
-    expect(field).toHaveValue("Studio");
-    expect(dialogOf("Studio", "Details")).toBeVisible();
-    await user.keyboard("{Escape}");
-    await listShown();
-    expect(renameNode).not.toHaveBeenCalled();
-    await waitFor(() => {
-      expect(opener("Studio", "Details")).toHaveFocus();
-    });
-  });
-
-  it("saves an edited name on Close and keeps a refused one with its reason", async () => {
-    const user = userEvent.setup();
-    let answer: (saved: boolean) => void = () => undefined;
-    const renameNode = vi.fn<NonNullable<NodesEngine["renameNode"]>>(
-      () =>
-        new Promise((resolve) => {
-          answer = resolve;
-        }),
-    );
-    render(
-      <NodesPage
-        engine={fakeEngine(
-          [{ id: 3, scopes: 7, online: true, name: "Studio" }],
-          { renameNode },
-        )}
-      />,
-    );
-    const nameField = () => screen.getByRole("textbox", { name: "Node name" });
-    await openDialog(user, "Studio", "Details");
-    await user.type(nameField(), " two");
-    await closeDialog(user);
-    expect(renameNode).toHaveBeenCalledExactlyOnceWith(
-      3,
-      "Studio two",
-      expect.any(Function),
-    );
-    await act(async () => {
-      // Nobody sees it here, so the engine shows it.
-      expect(renameNode.mock.lastCall?.[2]?.(MESSAGES.requestFailed)).toBe(
-        false,
-      );
-      answer(false);
-      await Promise.resolve();
-    });
-
-    const details = within(await openDialog(user, "Studio", "Details"));
-    expect(nameField()).toHaveValue("Studio two");
-    expect(details.getByRole("alert")).toHaveTextContent(
-      MESSAGES.requestFailed,
-    );
-    await user.type(nameField(), "{Escape}");
-    expect(nameField()).toHaveValue("Studio");
-    expect(details.queryByRole("alert")).not.toBeInTheDocument();
-    expect(dialogOf("Studio", "Details")).toBeVisible();
-    expect(renameNode).toHaveBeenCalledTimes(1);
-  });
-
-  it("shows the paired device's facts in the details", async () => {
-    const user = userEvent.setup();
-    const renameNode = vi.fn(() => Promise.resolve(true));
-    render(
-      <NodesPage
-        engine={fakeEngine(
-          [
-            { id: 4, scopes: 7, online: true, hostname: "studio.example" },
-            { id: 5, scopes: 7, online: false },
-          ],
-          {
-            renameNode,
-            devices: [
-              BROWSER,
-              device({
-                id: 4,
-                last_ip: "192.0.2.4",
-                last_connected_at: CONNECTED,
-              }),
-              device({ id: 5, last_ip: "192.0.2.5" }),
-            ],
-          },
-        )}
-      />,
-    );
-    expect(row("studio.example")).toHaveTextContent("Online");
-    expect(screen.queryByText("192.0.2.4")).not.toBeInTheDocument();
-    const seen = await openDialog(user, "studio.example", "Details");
-    expect(within(seen).getByText("Online")).toBeVisible();
-    expect(within(seen).getByText("192.0.2.4")).toBeVisible();
-    for (const time of [CONNECTED, PAIRED]) {
-      expect(
-        seen.querySelector(`time[datetime="${new Date(time).toISOString()}"]`),
-      ).toBeInTheDocument();
-    }
-    await user.type(
-      within(seen).getByRole("textbox", { name: "Node name" }),
-      "Studio{Enter}",
-    );
-    expect(renameNode).toHaveBeenCalledExactlyOnceWith(
-      4,
-      "Studio",
-      expect.any(Function),
-    );
-
-    // Never connected: the address is where it paired from.
-    await closeDialog(user);
-    const quiet = await openDialog(user, "Unnamed node", "Details");
-    expect(within(quiet).getByText("Paired from")).toBeVisible();
-    expect(within(quiet).getByText("No connection recorded")).toBeVisible();
-  });
-
-  it("revokes only after confirming and keeps focus when the row leaves", async () => {
-    const user = userEvent.setup();
-    const nodes = [
-      { id: 3, scopes: 7, online: true, name: "Studio" },
-      { id: 4, scopes: 0, online: true, name: "Attic" },
-    ];
-    const engine = fakeEngine(nodes);
-    const { rerender } = render(<NodesPage engine={engine} />);
-    await openDialog(user, "Attic", "Details");
-    const revoke = screen.getByRole("button", { name: "Revoke" });
-
-    await user.click(revoke);
-    await user.click(
-      within(screen.getByRole("dialog", { name: "Revoke Attic?" })).getByRole(
-        "button",
-        { name: "Cancel" },
-      ),
-    );
-    expect(engine.revoke).not.toHaveBeenCalled();
-    // Only the question closes, not the details it was asked from.
-    expect(dialogOf("Attic", "Details")).toBeVisible();
-    await waitFor(() => {
-      expect(revoke).toHaveFocus();
-    });
-
-    await user.click(revoke);
-    await user.click(
-      within(screen.getByRole("dialog", { name: "Revoke Attic?" })).getByRole(
-        "button",
-        { name: "Revoke" },
-      ),
-    );
-    expect(engine.revoke).toHaveBeenCalledExactlyOnceWith(4);
-    await waitFor(() => {
-      expect(revoke).toHaveFocus();
-    });
-
-    rerender(
-      <NodesPage
-        engine={{
-          ...engine,
-          nodes: nodes.slice(0, 1),
-          devices: engine.devices.filter(({ id }) => id !== 4),
-        }}
-      />,
-    );
-    await listShown();
-    expect(
-      screen.queryByRole("group", { name: "Attic" }),
-    ).not.toBeInTheDocument();
-    await waitFor(() => {
-      expect(document.body).not.toHaveFocus();
-      expect(document.activeElement).toContainElement(
-        screen.getByRole("list", { name: "Connected computers" }),
-      );
-    });
-  });
-
-  it("tells a refused revoke in the details it was asked from", async () => {
-    const user = userEvent.setup();
-    const engine = fakeEngine([
-      { id: 3, scopes: 7, online: true, name: "Studio" },
-    ]);
-    const { rerender } = render(<NodesPage engine={engine} />);
-    await openDialog(user, "Studio", "Details");
-    rerender(
-      <NodesPage engine={{ ...engine, error: MESSAGES.requestFailed }} />,
-    );
-    // The page's own notice is out of reach behind the dialog.
-    expect(
-      within(dialogOf("Studio", "Details")).getByRole("alert"),
-    ).toHaveTextContent(MESSAGES.requestFailed);
-  });
-
-  it("tells a loading list, an empty one, and a failure apart", () => {
-    const { rerender } = render(
-      <NodesPage engine={fakeEngine([], { devices: [] })} />,
-    );
-    expect(screen.getByText("The node list is loading.")).toBeVisible();
-
-    // The device list already names a node this list still lacks.
-    rerender(
-      <NodesPage
-        engine={fakeEngine([], { devices: [BROWSER, device({ id: 3 })] })}
-      />,
-    );
-    expect(screen.getByText("The node list is loading.")).toBeVisible();
-
-    rerender(<NodesPage engine={fakeEngine([])} />);
-    expect(screen.getByText(/^No nodes yet/)).toBeVisible();
+      within(screen.getByRole("list", { name: "Nodes" }))
+        .getAllByRole("group")
+        .map((group) => group.getAttribute("aria-label")),
+    ).toEqual(["Studio", "Attic"]);
     expect(screen.getByRole("button", { name: "Add node" })).toBeEnabled();
+    await openPage(user, "Attic");
+    expect(window.location.pathname).toBe(`${DEVICES}/4`);
+    await user.click(pageBack());
+    await waitFor(() => {
+      expect(window.location.pathname).toBe(DEVICES);
+      expect(opener("Attic")).toHaveFocus();
+    });
+  });
 
-    rerender(
-      <NodesPage engine={fakeEngine([], { error: MESSAGES.forbidden })} />,
-    );
-    expect(screen.getByRole("alert")).toHaveTextContent(MESSAGES.forbidden);
+  it("opens the node that an older link to a device names", async () => {
+    window.history.replaceState(null, "", `${DEVICES}/3`);
+    render(page(fakeEngine([studio])));
+    expect(await findPage("Studio")).toBeVisible();
+    expect(window.location.pathname).toBe(`${DEVICES}/3`);
+  });
+
+  it("leaves another device's address alone", () => {
+    window.history.replaceState(null, "", `${DEVICES}/1`);
+    render(page(fakeEngine([studio])));
+    expect(queryPage("Studio")).toBeNull();
+    expect(window.location.pathname).toBe(`${DEVICES}/1`);
   });
 });

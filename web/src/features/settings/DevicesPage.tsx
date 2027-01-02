@@ -1,19 +1,15 @@
-import { ArrowUpRight } from "lucide-react";
 import { useRef, useState, type ComponentProps } from "react";
 
 import { useT } from "../../i18n";
-import {
-  Button,
-  DialogExit,
-  SettingsGroup,
-  SettingsPage,
-  SettingsSection,
-} from "../../ui";
+import { DialogExit, SettingsPage } from "../../ui";
+import type { Bot } from "../connection";
 import { PairingDialog } from "../people/PairingDialog";
 import type { PeopleApi } from "../people/types";
 import { DevicesList } from "../shell/DevicesList";
-import { navigate } from "../shell/navigation";
+import { AddRow } from "./AddRow";
+import { DeviceNodes } from "./DeviceNodes";
 import { UsableLinks } from "./Links";
+import type { NodesEngine } from "./nodeEntries";
 
 /** Mounted for one account only, so a late reply cannot reopen its link. */
 export function DevicesPage({
@@ -21,11 +17,15 @@ export function DevicesPage({
   api,
   online,
   deviceProps,
+  nodesEngine,
+  bots,
 }: {
   readonly engineKey: string;
   readonly api: PeopleApi | null;
   readonly online: boolean;
   readonly deviceProps: ComponentProps<typeof DevicesList>;
+  readonly nodesEngine: NodesEngine;
+  readonly bots: readonly Bot[];
 }) {
   const t = useT();
   const [pairing, setPairing] = useState(false);
@@ -40,42 +40,34 @@ export function DevicesPage({
     <SettingsPage
       title={t("settings.page.devices")}
       description={unavailable ?? undefined}
-      action={
-        <Button
-          ref={returnFocus}
-          size="sm"
-          aria-haspopup="dialog"
-          disabled={unavailable !== undefined || api?.busy === true}
-          onClick={() => {
-            setPairing(true);
-          }}
-        >
-          {t("people.pair")}
-        </Button>
-      }
     >
-      <DevicesList {...deviceProps} id="devices" />
+      <DevicesList
+        {...deviceProps}
+        id="devices"
+        add={
+          <AddRow
+            ref={returnFocus}
+            aria-haspopup="dialog"
+            disabled={unavailable !== undefined || api?.busy === true}
+            onClick={() => {
+              setPairing(true);
+            }}
+          >
+            {t("people.pair")}
+          </AddRow>
+        }
+      />
       <UsableLinks
         engineKey={engineKey}
         online={online}
         kind="device"
         accounts={api?.accounts}
       />
-      <SettingsSection>
-        <SettingsGroup layout="list">
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => {
-              navigate("settings", "nodes");
-            }}
-            className="self-start"
-          >
-            {t("nodes.title")}
-            <ArrowUpRight aria-hidden="true" className="size-4" />
-          </Button>
-        </SettingsGroup>
-      </SettingsSection>
+      <DeviceNodes
+        engine={nodesEngine}
+        bots={bots}
+        currentId={deviceProps.currentId}
+      />
       <DialogExit>
         {pairing && api !== null ? (
           <PairingDialog
