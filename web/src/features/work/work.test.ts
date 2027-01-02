@@ -95,6 +95,14 @@ it("takes a question apart from what its agent offers", () => {
   });
 });
 
+it("reads a label of many spaces at once", () => {
+  const label = `${" ".repeat(200_000)}x`;
+  expect(questionOf(`Q\n- ${label}: d`).options[0]).toMatchObject({
+    label,
+    recommended: false,
+  });
+});
+
 it("names a file within the folder of the work", () => {
   expect(splitPath("/home/dev/shop/web/src/a.ts", "./shop/")).toEqual({
     name: "a.ts",

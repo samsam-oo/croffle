@@ -310,7 +310,7 @@ export interface Question {
   readonly options: readonly Option[];
 }
 
-const RECOMMENDED = /\s*\((?:recommended|추천)\)\s*$/iu;
+const RECOMMENDED = /\((?:recommended|추천)\)\s*$/iu;
 
 /**
  * The question and, after it, the choices its agent offers, one on each line
@@ -327,12 +327,13 @@ export function questionOf(text: string): Question {
       const at = option.indexOf(": ");
       const name = at < 0 ? option.replace(/:\s*$/u, "") : option.slice(0, at);
       const detail = at < 0 ? "" : option.slice(at + 2).trim();
+      const recommended = RECOMMENDED.test(name);
       return {
-        label: name.replace(RECOMMENDED, ""),
+        label: recommended ? name.replace(RECOMMENDED, "").trimEnd() : name,
         detail,
         // A label with a colon of its own cannot be told apart.
         answer: detail.includes(": ") ? option : name,
-        recommended: RECOMMENDED.test(name),
+        recommended,
       };
     }),
   };

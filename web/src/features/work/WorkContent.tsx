@@ -264,15 +264,23 @@ export function WorkContent({
   const work = detail?.work;
   const over = work !== undefined && isOver(work.state);
   const needs = work?.needsUser === true;
-  const live = half && !over && !needs;
+  const asking = needs ? (detail?.pending?.id ?? null) : null;
+  const live = !over && !needs;
   /** At the end of what goes on, until the reader scrolls up. */
-  const following = useRef(live);
+  const following = useRef(half);
+  // What is asked is read from its first line on: nothing of it may be out of
+  // sight above the buttons.
+  useLayoutEffect(() => {
+    if (asking !== null && scroller.current !== null) {
+      scroller.current.scrollTop = 0;
+    }
+  }, [asking]);
   useLayoutEffect(() => {
     const element = scroller.current;
-    if (element !== null && following.current) {
+    if (element !== null && live && following.current) {
       element.scrollTop = element.scrollHeight;
     }
-  }, [detail]);
+  }, [detail, live]);
   // The end was seen once this goes.
   useEffect(
     () =>

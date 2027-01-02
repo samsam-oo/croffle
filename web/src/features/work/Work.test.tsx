@@ -1,5 +1,13 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import type { Bot, ChatTree, Engine } from "../connection";
@@ -321,6 +329,7 @@ describe("on a phone", () => {
     await press("Approve");
     expect(askedFor("decide")).toEqual([{ id: 1, request_id: 7, allow: true }]);
     expect(sheet()).toHaveTextContent("Claude Code · shop Fix it");
+    await wait(300);
     await press("Deny");
     expect(askedFor("decide")[1]).toEqual({
       id: 2,
@@ -331,6 +340,74 @@ describe("on a phone", () => {
     await news();
     await wait(1000);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("opens a long request at its first line, also in a sheet already open", async () => {
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(2000);
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+    });
+    const command = `first\n${"echo ok\n".repeat(60)}`;
+    const pending = {
+      ...APPROVAL,
+      text: `Bash ${JSON.stringify({ command })}`,
+    };
+    const top = () =>
+      sheet().querySelector("article")?.closest(".overflow-y-auto")?.scrollTop;
+    works = [{ id: 1, title: "Deploy", state: "approval", pending }];
+    await show(false);
+    await press(/^Deploy/u);
+    expect(sheet()).toHaveTextContent("first");
+    expect(top()).toBe(0);
+    works = [{ id: 1, title: "Deploy", state: "running" }];
+    await news();
+    works = [
+      {
+        id: 1,
+        title: "Deploy",
+        state: "approval",
+        pending: { ...pending, id: 8 },
+      },
+    ];
+    await news();
+    expect(top()).toBe(0);
+  });
+
+  it("takes a double press for one decision", async () => {
+    works = [
+      { id: 1, title: "Deploy", state: "approval", pending: APPROVAL },
+      {
+        id: 2,
+        title: "Start",
+        state: "approval",
+        pending: { ...APPROVAL, id: 9 },
+      },
+    ];
+    await show(false);
+    await press(/^Deploy/u);
+    await press("Approve");
+    await press("Approve");
+    expect(askedFor("decide")).toHaveLength(1);
+    await wait(300);
+    await press("Approve");
+    expect(askedFor("decide")[1]).toMatchObject({ id: 2, request_id: 9 });
+  });
+
+  it("shows hidden characters in the task of a new session", async () => {
+    const text = "Claude Code · shop\nFix it\u{E0072} ❤\u{FE0F}";
+    works = [
+      {
+        id: 1,
+        title: "Start",
+        state: "approval",
+        pending: { id: 9, kind: "start", text },
+      },
+    ];
+    await show(false);
+    await press(/^Start/u);
+    expect(sheet()).toHaveTextContent("U+E0072");
+    expect(sheet()).not.toHaveTextContent("U+FE0F");
+    expect(sheet()).toHaveTextContent(/hidden characters/iu);
   });
 
   it("says when a decision came too late, and shows what is asked now", async () => {

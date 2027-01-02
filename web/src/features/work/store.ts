@@ -94,6 +94,8 @@ const token = ({ id, startedAtMs }: Work) =>
 
 export class WorkStore {
   readonly key: string;
+  /** When the user last decided something, which may open the next request. */
+  decidedAt = -Infinity;
   readonly #listeners = new Set<() => void>();
   #works = NONE;
   /** There are older ones than those held. */
@@ -210,6 +212,7 @@ export class WorkStore {
 
   /** What session `id` waited for is settled; the next read says the rest. */
   settled(id: number): void {
+    this.decidedAt = Date.now();
     const held = this.work(id);
     if (held?.needsUser === true) {
       this.told({ ...held, state: "running", needsUser: false });

@@ -35,8 +35,25 @@ const HIDDEN: readonly (readonly [number, number])[] = [
   [0xfff9, 0xfffb],
 ];
 
-/** Joiners shape emoji and scripts in prose; inside an action they are suspicious. */
-const JOINERS: readonly (readonly [number, number])[] = [[0x200c, 0x200d]];
+/**
+ * Joiners, separators, fillers, variation selectors and tags: they shape
+ * emoji and scripts in prose, but inside an action they are suspicious. With
+ * `HIDDEN`, all that the engine calls invisible (`text.rs`).
+ */
+const SUSPICIOUS: readonly (readonly [number, number])[] = [
+  [0x034f, 0x034f],
+  [0x115f, 0x1160],
+  [0x17b4, 0x17b5],
+  [0x180b, 0x180f],
+  [0x200c, 0x200d],
+  [0x2028, 0x2029],
+  [0x2065, 0x2065],
+  [0x3164, 0x3164],
+  [0xfe00, 0xfe0f],
+  [0xffa0, 0xffa0],
+  [0xfff0, 0xfff8],
+  [0xe0000, 0xe0fff],
+];
 
 function within(
   point: number,
@@ -47,14 +64,21 @@ function within(
 
 /**
  * Splits `text` so that hidden characters can be shown as visible code
- * points. `strict` also reveals zero-width joiners, for approval actions.
+ * points. `strict`, for approval actions, also reveals joiners and others that
+ * shape text, but not the one that makes the symbol before it an emoji.
  */
 export function reveal(text: string, strict = false): readonly Segment[] {
   const segments: Segment[] = [];
   let run = "";
+  let before = "";
   for (const char of text) {
     const point = char.codePointAt(0) ?? 0;
-    if (within(point, HIDDEN) || (strict && within(point, JOINERS))) {
+    const emoji = point === 0xfe0f && /\p{Extended_Pictographic}/u.test(before);
+    before = char;
+    if (
+      within(point, HIDDEN) ||
+      (strict && !emoji && within(point, SUSPICIOUS))
+    ) {
       if (run !== "") {
         segments.push({ hidden: false, text: run });
         run = "";
