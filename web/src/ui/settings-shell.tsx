@@ -1149,6 +1149,11 @@ function SettingsBody({
     focusRequest.current = null;
     const rail = railRef.current;
     if (request === "page") {
+      // One that the same address opened over it already has the focus.
+      const over = document.activeElement?.closest(
+        '[data-slot="settings-detail-page"]:not([aria-hidden])',
+      );
+      if (over) return;
       const scroller = scrollRef.current;
       const title = scroller?.querySelector<HTMLElement>(
         '[data-slot="settings-page-title"]',
