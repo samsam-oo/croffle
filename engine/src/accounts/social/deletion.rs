@@ -12,6 +12,7 @@ pub(crate) struct Deletion {
     owner: String,
     control: Tx,
     member: Option<Tx>,
+    _budget: tokio::sync::SemaphorePermit<'static>,
     accounts: crate::accounts::Accounts,
 }
 
@@ -19,6 +20,7 @@ pub(crate) struct Deletion {
 /// locks (including the device and the bot). Bot numbers are workspace-local.
 pub(crate) async fn deletion(state: &AppState) -> Result<Deletion, Fault> {
     let owner = state.accounts.id().await?;
+    let budget = directory::connection_budget().await?;
     let (mut control, member) = directory::transactions(state, state.pool.begin().await?).await?;
     sqlx::query(
         "SELECT FROM croffle.users WHERE id = $1 AND provisioned AND NOT suspended FOR NO KEY UPDATE",
@@ -32,6 +34,7 @@ pub(crate) async fn deletion(state: &AppState) -> Result<Deletion, Fault> {
         control,
         member,
         accounts: state.accounts.clone(),
+        _budget: budget,
     })
 }
 
@@ -55,6 +58,7 @@ impl Deletion {
         // both commits even if the caller disconnects between them.
         if let Some(member) = self.member {
             tokio::spawn(async move {
+                let _budget = self._budget;
                 self.control.commit().await?;
                 for participant in recipients {
                     self.accounts
