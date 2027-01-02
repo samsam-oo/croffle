@@ -1,6 +1,6 @@
 [package]
 name = "croffle-node"
-version = "1.0.5"
+version = "1.0.6"
 description = "croffle CLI: pair and run a node or call channel tools during an AI turn"
 default-run = "croffle"
 license = "Apache-2.0"
