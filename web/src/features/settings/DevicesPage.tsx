@@ -1,12 +1,14 @@
-import { ArrowUpRight } from "lucide-react";
 import { useRef, useState, type ComponentProps } from "react";
 
 import { useT } from "../../i18n";
-import { Button, SettingsGroup, SettingsPage, SettingsSection } from "../../ui";
+import { SettingsPage } from "../../ui";
+import type { Bot } from "../connection";
 import { RequestError } from "../connection/http";
 import type { PeopleApi } from "../people/types";
 import { DevicesList } from "../shell/DevicesList";
-import { navigate } from "../shell/navigation";
+import { AddRow } from "./AddRow";
+import { DeviceNodes } from "./DeviceNodes";
+import type { NodesEngine } from "./nodeEntries";
 import { PairingDialog } from "./PairingDialog";
 import { Problem } from "./Problem";
 
@@ -17,10 +19,14 @@ export function DevicesPage({
   api,
   online,
   deviceProps,
+  nodesEngine,
+  bots,
 }: {
   readonly api: PeopleApi | null;
   readonly online: boolean;
   readonly deviceProps: ComponentProps<typeof DevicesList>;
+  readonly nodesEngine: NodesEngine;
+  readonly bots: readonly Bot[];
 }) {
   const t = useT();
   const [pairing, setPairing] = useState<Pairing | null>(null);
@@ -48,20 +54,6 @@ export function DevicesPage({
     <SettingsPage
       title={t("settings.page.devices")}
       description={unavailable ?? undefined}
-      action={
-        <Button
-          ref={returnFocus}
-          size="sm"
-          aria-haspopup="dialog"
-          aria-busy={pending}
-          disabled={disabled}
-          onClick={() => {
-            void pair();
-          }}
-        >
-          {t(pending ? "settings.devices.pairing" : "settings.devices.pair")}
-        </Button>
-      }
       scope={
         pairing === "failed" || pairing === "limited" ? (
           <Problem>
@@ -74,22 +66,28 @@ export function DevicesPage({
         ) : undefined
       }
     >
-      <DevicesList {...deviceProps} id="devices" />
-      <SettingsSection>
-        <SettingsGroup layout="list">
-          <Button
-            size="sm"
-            variant="secondary"
+      <DevicesList
+        {...deviceProps}
+        id="devices"
+        add={
+          <AddRow
+            ref={returnFocus}
+            aria-haspopup="dialog"
+            aria-busy={pending}
+            disabled={disabled}
             onClick={() => {
-              navigate("settings", "nodes");
+              void pair();
             }}
-            className="self-start"
           >
-            {t("nodes.title")}
-            <ArrowUpRight aria-hidden="true" className="size-4" />
-          </Button>
-        </SettingsGroup>
-      </SettingsSection>
+            {t(pending ? "settings.devices.pairing" : "settings.devices.pair")}
+          </AddRow>
+        }
+      />
+      <DeviceNodes
+        engine={nodesEngine}
+        bots={bots}
+        currentId={deviceProps.currentId}
+      />
       {typeof pairing === "object" && pairing !== null && me !== undefined ? (
         <PairingDialog
           title={t("settings.devices.link")}

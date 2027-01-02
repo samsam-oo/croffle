@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
 import { setLocale, t } from "../../i18n";
 import { openOptions, pickOption } from "../../test/select";
+import { findPage, pageBack } from "../../test/settings";
 import type { ApprovalMode, ApprovalPolicy } from "../ai/approvalPolicy";
 import type {
   Bot,
@@ -2149,7 +2150,8 @@ describe("settings pages", () => {
       within(dialog).getByRole("button", { name: "Devices" }),
     ).toHaveAccessibleDescription("3");
     const list = within(dialog).getByRole("list", { name: "Paired devices" });
-    expect(within(list).getAllByRole("listitem")).toHaveLength(3);
+    // The node has a list of its own.
+    expect(within(list).getAllByRole("listitem")).toHaveLength(2);
     expect(within(list).getByText("This device")).toBeInTheDocument();
     expect(within(list).getByText("Safari on iPhone")).toBeInTheDocument();
     expect(within(list).getByText("198.51.100.9")).toBeInTheDocument();
@@ -2157,13 +2159,17 @@ describe("settings pages", () => {
       within(list).queryByRole("button", { name: /^Revoke/ }),
     ).not.toBeInTheDocument();
 
-    const node = within(list).getByRole("button", { name: /^studio\.local/ });
-    await user.click(node);
-    expect(node).toHaveAttribute("aria-expanded", "true");
+    const phone = within(list).getByRole("button", {
+      name: /^Safari on iPhone/,
+    });
+    await user.click(phone);
+    expect(phone).toHaveAttribute("aria-expanded", "true");
     await user.click(
-      within(list).getByRole("button", { name: "Revoke studio.local" }),
+      within(list).getByRole("button", { name: "Revoke Safari on iPhone" }),
     );
-    let confirm = screen.getByRole("dialog", { name: "Revoke studio.local?" });
+    let confirm = screen.getByRole("dialog", {
+      name: "Revoke Safari on iPhone?",
+    });
     await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
     expect(revoked).toEqual([]);
     expect(screen.getByRole("region", { name: "Settings" })).toBeVisible();
@@ -2175,7 +2181,7 @@ describe("settings pages", () => {
     expect(own).toHaveAccessibleName(
       /^Chrome on macOS.*This device.*192\.0\.2\.7/,
     );
-    expect(node).toHaveAttribute("aria-expanded", "false");
+    expect(phone).toHaveAttribute("aria-expanded", "false");
     await user.click(
       within(list).getByRole("button", { name: "Revoke Chrome on macOS" }),
     );
@@ -2201,7 +2207,7 @@ describe("settings pages", () => {
     ).toHaveAccessibleDescription("1");
     expect(
       within(dialog).getByRole("group", { name: "studio.local" }),
-    ).toHaveTextContent("Approved");
+    ).toHaveTextContent("Online");
   });
 
   it("opens the pending nodes at once on phones, and Settings as usual", async () => {
@@ -2227,30 +2233,25 @@ describe("settings pages", () => {
     expect(
       within(dialog).getByRole("heading", { name: "Nodes" }),
     ).toHaveFocus();
-    const nodes = within(dialog).getByRole("region", {
-      name: "Pending approval",
-    });
-    const entries = within(nodes).getAllByRole("listitem");
-    for (const entry of entries) {
-      await user.click(within(entry).getByRole("button", { expanded: false }));
-    }
-    const reviews = within(dialog).getAllByRole("button", { name: "Review" });
+    const reviews = within(
+      within(dialog).getByRole("region", {
+        name: "Computers waiting for approval",
+      }),
+    ).getAllByRole("button", { name: /^Review/ });
     expect(reviews).toHaveLength(2);
-    // The list itself approves nothing: that waits in the review.
+    // The list itself approves nothing: that waits on the page of the node.
     expect(
       screen.queryByRole("button", { name: "Approve node" }),
     ).not.toBeInTheDocument();
     const [opener] = reviews;
     if (opener === undefined) throw new Error("no Review button");
     await user.click(opener);
-    const review = await screen.findByRole("dialog", {
-      name: /^Review access · /,
-    });
-    expect(window.location.pathname).toBe("/settings/nodes/8/scopes");
+    const review = await findPage("Unnamed node (1)");
+    expect(window.location.pathname).toBe("/settings/nodes/8");
     expect(
       within(review).getByRole("button", { name: "Approve node" }),
     ).toBeEnabled();
-    await user.click(within(review).getByRole("button", { name: "Close" }));
+    await user.click(pageBack());
     await waitFor(() => {
       expect(review).not.toBeInTheDocument();
       expect(opener).toHaveFocus();

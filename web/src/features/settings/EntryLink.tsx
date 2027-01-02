@@ -2,7 +2,7 @@ import { ChevronRight } from "lucide-react";
 import { flushSync } from "react-dom";
 
 import { t } from "../../i18n";
-import { Button } from "../../ui";
+import { Button, leaveThen } from "../../ui";
 import { navigate } from "../shell/navigation";
 
 const LABELS = {
@@ -12,9 +12,10 @@ const LABELS = {
 
 /**
  * Opens a device or node by its name on its own Settings page, from the entry
- * it is linked with. The button leaves with its page, so the focus goes to
- * the entry opened: a device's row, which its page marks with
- * `data-settings-opened`, or a node's dialog, which takes the focus itself.
+ * it is linked with, once what is not saved may go. The button leaves with its
+ * page, so the focus goes to the entry opened: a device's row, which its page
+ * marks with `data-settings-opened`, or a node's page, which takes the focus
+ * itself.
  */
 export function EntryLink({
   section,
@@ -33,13 +34,15 @@ export function EntryLink({
       aria-label={t(LABELS[section], { name })}
       className="max-w-full min-w-0 shrink"
       onClick={() => {
-        flushSync(() => {
-          navigate("settings", `${section}/${String(id)}`);
+        leaveThen(() => {
+          flushSync(() => {
+            navigate("settings", `${section}/${String(id)}`);
+          });
+          // The page scrolled to it as it opened.
+          document
+            .querySelector<HTMLElement>("[data-settings-opened]")
+            ?.focus({ preventScroll: true });
         });
-        // The page scrolled to it as it opened.
-        document
-          .querySelector<HTMLElement>("[data-settings-opened]")
-          ?.focus({ preventScroll: true });
       }}
     >
       <span className="truncate">{name}</span>

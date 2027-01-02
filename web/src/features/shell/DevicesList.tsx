@@ -3,7 +3,6 @@ import {
   Clock,
   Laptop,
   MonitorSmartphone,
-  Server,
   Smartphone,
   Tablet,
 } from "lucide-react";
@@ -17,9 +16,8 @@ import {
   type ReactNode,
 } from "react";
 import { dateFormat, t } from "../../i18n";
-import type { Device, Engine } from "../connection";
+import type { Device } from "../connection";
 import { displayLabels } from "../labels";
-import { NO_NAME_EDIT, NodeNameField } from "../screen/NodeNameField";
 import { nodeLabel } from "../screen/nodeLabel";
 import { useSettingsDetail } from "../settings/detailRoute";
 import { EntryLink } from "../settings/EntryLink";
@@ -79,22 +77,11 @@ export function deviceName(device: Device): string {
 type View = "closed" | "open" | "confirm";
 
 /**
- * A server for a node; otherwise the shape of the device's platform: the
- * text after the last " on " of its client ("Chrome on macOS"), or all of it
- * when it names only the platform. Unknown or missing platforms get the
- * generic device icon.
+ * The shape of the device's platform: the text after the last " on " of its
+ * client ("Chrome on macOS"), or all of it when it names only the platform.
+ * Unknown or missing platforms get the generic device icon.
  */
 function DeviceGlyph({ device }: { readonly device: Device }) {
-  if (device.kind === "node") {
-    return (
-      <Server
-        className="
-          size-4
-          sm:size-5
-        "
-      />
-    );
-  }
   const client = device.client ?? "";
   const at = client.lastIndexOf(" on ");
   switch (PLATFORM_SHAPES[at === -1 ? client : client.slice(at + 4)]) {
@@ -397,46 +384,33 @@ function Fact({
   );
 }
 
-/** What a device and the node its app runs know of each other. */
-interface Link {
-  /** The node linked with this device, by its name in the list. */
-  readonly node: { readonly id: number; readonly name: string } | null;
-  /** The name of the device this node is linked with, likewise. */
-  readonly owner: string | null;
-}
-
 /**
- * One device: a header that opens its details, a node's name to change, the
- * full times, what it is linked with, and Revoke. `label` tells it apart from
- * the other entries.
+ * One device: a header that opens its details, the full times, the node its
+ * app runs, and Revoke. `label` tells it apart from the other entries.
  * On phones every detail is a label and value at either edge, and Revoke
- * takes the full width below. A row closed while its name is not saved yet
- * stays open until it is, so a failure is seen.
+ * takes the full width below.
  */
 function DeviceRow({
   device,
   label,
-  link: { node, owner },
+  node,
   current,
   open,
   disabled,
   onToggle,
-  onRename,
   onRevoke,
 }: {
   readonly device: Device;
   readonly label: string;
-  readonly link: Link;
+  /** The node linked with it, by its name in the list of nodes. */
+  readonly node: { readonly id: number; readonly name: string } | null;
   readonly current: boolean;
   readonly open: boolean;
   readonly disabled: boolean;
   readonly onToggle: () => void;
-  readonly onRename: Engine["renameNode"] | undefined;
   readonly onRevoke: () => void;
 }) {
   const details = useId();
-  const [nameEdit, setNameEdit] = useState(NO_NAME_EDIT);
-  const shown = open || nameEdit.text !== null;
   const row = useRef<HTMLLIElement>(null);
   // A link, Back, or Forward may open a row out of view. This runs after the
   // page's own scroll to the top, and never for a row the user is in.
@@ -455,8 +429,8 @@ function DeviceRow({
     <li ref={row} className="rounded-2xl">
       <Button
         variant="ghost"
-        aria-expanded={shown}
-        aria-controls={shown ? details : undefined}
+        aria-expanded={open}
+        aria-controls={open ? details : undefined}
         data-settings-opened={open ? "" : undefined}
         className="
           w-full justify-start gap-3 rounded-2xl px-5 py-4 text-left font-normal
@@ -470,7 +444,7 @@ function DeviceRow({
           device={device}
           label={label}
           current={current}
-          view={shown ? "open" : "closed"}
+          view={open ? "open" : "closed"}
         />
         <ChevronDown
           aria-hidden="true"
@@ -479,11 +453,11 @@ function DeviceRow({
               size-4 shrink-0 text-muted-foreground transition-transform
               duration-150 ease-standard
             `,
-            shown && "rotate-180",
+            open && "rotate-180",
           )}
         />
       </Button>
-      {shown ? (
+      {open ? (
         <div
           id={details}
           className="
@@ -498,20 +472,6 @@ function DeviceRow({
               sm:gap-1
             "
           >
-            {device.kind === "node" && onRename !== undefined ? (
-              <Fact label={t("shell.device.name")}>
-                <NodeNameField
-                  node={device}
-                  disabled={disabled}
-                  edit={nameEdit}
-                  onEdit={setNameEdit}
-                  onRename={onRename}
-                />
-              </Fact>
-            ) : null}
-            {owner === null ? null : (
-              <Fact label={t("shell.device.device")}>{owner}</Fact>
-            )}
             {device.last_connected_at === null ? null : (
               <Fact label={t("shell.device.lastConnected")}>
                 <Exact time={device.last_connected_at} />
@@ -629,33 +589,34 @@ function ConfirmRevoke({
 }
 
 /**
- * Paired devices of this engine, for the Devices page of Settings: this
- * device first, then the others in the engine's order, each a summary that
+ * Paired devices of this engine but its nodes, for the Devices page of
+ * Settings: this device first, then the others in the engine's order, each a summary that
  * opens its details and Revoke, one at a time, named in the address. Entries
  * of the same name are numbered in the engine's order. Revoking asks first
  * and is not applied locally: the row leaves once the engine reports it. The
  * confirmation is not part of the address and leaves with the details. Closing
  * it returns focus to the row's Revoke button, or to the list once the row
  * has left. A device whose app runs a node leads to that node on the Nodes
- * page, and revoking it names the node that goes with it.
+ * page, and revoking it names the node that goes with it. `add` is the last
+ * row, which adds a device.
  */
 export function DevicesList({
   devices,
   currentId,
-  onRename,
   onRevoke,
   disabled,
   id,
+  add,
 }: {
+  /** With its nodes, as the engine lists them. */
   readonly devices: readonly Device[];
   /** This browser's device ID, or null before the engine confirmed it. */
   readonly currentId: number | null;
-  /** Names a node; without it names are only shown. */
-  readonly onRename?: Engine["renameNode"] | undefined;
   readonly onRevoke: (id: number) => void;
   readonly disabled: boolean;
   /** Element ID of the list, for a Settings search target. */
   readonly id?: string | undefined;
+  readonly add?: ReactNode;
 }) {
   const { id: routeId, show } = useSettingsDetail("devices");
   const [pending, setPending] = useState<Target | null>(null);
@@ -697,22 +658,20 @@ export function DevicesList({
     if (missing) show(null, null, "replace");
   }, [missing, show]);
 
-  const ordered = devices.filter((device) => device.id !== currentId);
+  const ordered = devices.filter(
+    ({ id, kind }) => id !== currentId && kind !== "node",
+  );
   const current = devices.find((device) => device.id === currentId);
   if (current !== undefined) ordered.unshift(current);
   const labels = displayLabels(devices, deviceName);
   const nodesByOwner = new Map(
     devices.map((device) => [device.linked_device_id, device]),
   );
-  const linkOf = ({ id: of, linked_device_id: ownerId }: Device): Link => {
-    const node = nodesByOwner.get(of);
-    return {
-      node:
-        node === undefined
-          ? null
-          : { id: node.id, name: labels.get(node.id) ?? deviceName(node) },
-      owner: ownerId === undefined ? null : (labels.get(ownerId) ?? null),
-    };
+  const nodeOf = (device: Device) => {
+    const node = nodesByOwner.get(device.id);
+    return node === undefined
+      ? null
+      : { id: node.id, name: labels.get(node.id) ?? deviceName(node) };
   };
 
   let rows: ReactNode;
@@ -745,17 +704,14 @@ export function DevicesList({
               key={device.id}
               device={device}
               label={label}
-              link={linkOf(device)}
+              node={nodeOf(device)}
               current={device.id === currentId}
               open={open}
               disabled={disabled}
               onToggle={() => {
                 show(open ? null : rowId);
               }}
-              onRename={onRename}
               onRevoke={() => {
-                // A row kept open by an unsaved name may not be the one named.
-                if (!open) show(rowId);
                 setPending({ device, label });
               }}
             />
@@ -767,12 +723,13 @@ export function DevicesList({
 
   return (
     <SettingsSection title={t("nodes.devices.connected")}>
-      <SettingsGroup id={id}>{rows}</SettingsGroup>
+      <SettingsGroup id={id}>
+        {rows}
+        {add}
+      </SettingsGroup>
       <ConfirmRevoke
         target={pending}
-        node={
-          pending === null ? null : (linkOf(pending.device).node?.name ?? null)
-        }
+        node={pending === null ? null : (nodeOf(pending.device)?.name ?? null)}
         own={pending?.device.id === currentId}
         onCancel={() => {
           setPending(null);

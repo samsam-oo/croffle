@@ -52,6 +52,7 @@ import {
   type RoomsDemo,
 } from "./rooms";
 import { keep, uploads } from "./media";
+import { PENDING_NODE, START } from "./nodes";
 
 /**
  * Design preview only: static, made-up bots, nodes, devices, chat tree, and
@@ -1284,6 +1285,7 @@ const UNFORKED: Demo = {
       name: "Build box",
       hostname: "build-box.local",
     },
+    ...(START === "pending" ? [PENDING_NODE] : []),
   ],
   // Addresses are documentation ranges only (RFC 5737, RFC 3849).
   devices: [
@@ -1354,6 +1356,19 @@ const UNFORKED: Demo = {
       client: "Safari on macOS",
       last_connected_at: LOADED - 2 * DAY,
     },
+    ...(START === "pending"
+      ? [
+          {
+            id: PENDING_NODE.id,
+            kind: "node",
+            paired_at: LOADED - 2 * MINUTE,
+            last_ip: "198.51.100.90",
+            client: null,
+            last_connected_at: LOADED - MINUTE,
+            hostname: "office-linux",
+          },
+        ]
+      : []),
     // A phone last seen a few days ago.
     {
       id: 9,
