@@ -43,6 +43,7 @@ use crate::chat::{MAX_NAME_CHARS, room};
 use crate::events::posts;
 use crate::http::{self, AppState, MAX_TREE_BYTES};
 use crate::mcp::oauth;
+use crate::text::chat_links;
 use crate::{Fault, api, events, guard};
 
 pub(in crate::chat) mod automatic;
@@ -213,7 +214,7 @@ const MESSAGES: &str = "\
 const STILL_LOOSE: &str = concat!(
     "SELECT s.id, s.folder_id, ",
     super::displayed_title!(),
-    " AS title, ",
+    " AS title, s.title <> $1 AS saved, ",
     source_path!(),
     " AS source_path FROM croffle.sessions s \
      WHERE s.id = ANY ($3) AND (s.title = $1) = (s.id = ANY ($4)) AND ",
@@ -282,6 +283,7 @@ struct Current {
     id: i64,
     folder_id: Option<i64>,
     title: String,
+    saved: bool,
     source_path: SourcePath,
 }
 
@@ -628,12 +630,17 @@ pub(super) async fn undo(state: &AppState, device: i64, id: i64) -> Result<i64, 
 
 /// The chats to ask the model about, at most [`MAX_OFFERED`].
 async fn offered(pool: &PgPool, names: &HashMap<i64, String>) -> Result<Vec<Offered>, Fault> {
-    let candidates: Vec<Candidate> = sqlx::query_as(CANDIDATES)
+    let mut candidates: Vec<Candidate> = sqlx::query_as(CANDIDATES)
         .bind(NEW_CHAT)
         .bind(MAX_TITLE_CHARS as i32)
         .bind(PLACEHOLDERS)
         .fetch_all(pool)
         .await?;
+    for candidate in &mut candidates {
+        if !candidate.saved {
+            candidate.title = super::display_title(&candidate.title).into_owned();
+        }
+    }
     let mut offered = Vec::new();
     // Whether an untitled chat is offered depends on its messages, so more
     // batches follow only while there is room.
@@ -672,7 +679,7 @@ async fn messages(
                 kept.remove(1);
             }
             kept.push(Excerpt {
-                text: one_line(said, MAX_EXCERPT),
+                text: one_line(&chat_links::titles(said), MAX_EXCERPT),
                 day: utc_day(at),
             });
         }
@@ -952,7 +959,12 @@ async fn still_loose(
         .fetch_all(&mut **tx)
         .await?
         .into_iter()
-        .map(|current| (current.id, current))
+        .map(|mut current| {
+            if !current.saved {
+                current.title = super::display_title(&current.title).into_owned();
+            }
+            (current.id, current)
+        })
         .collect())
 }
 
@@ -1469,6 +1481,10 @@ Chats:
             ("@Al Bo @#1\nwhat now?", group, Some("what now?")),
             ("@all plan it", group, Some("plan it")),
             ("ask @Al", group, Some("ask @Al")),
+            ("#[42:휴가%40봇] 계획", direct, Some("#휴가@봇 계획")),
+            ("#[1:%23%5B2:literal%5D]", direct, Some("##[2:literal]")),
+            ("#[42:a\nb]", direct, Some("#[42:a b]")),
+            ("#[42:unfinished", direct, Some("#[42:unfinished")),
             (" \n", direct, None),
             ("@Al", group, None),
             ("/run ls", direct, None),
@@ -1486,7 +1502,8 @@ Chats:
             (&padded, direct, None),
             (&format!("@Al {padded}"), group, None),
         ] {
-            let excerpt = eligible(text, 1, members, &names).map(|s| one_line(s, MAX_EXCERPT));
+            let excerpt = eligible(text, 1, members, &names)
+                .map(|s| one_line(&chat_links::titles(s), MAX_EXCERPT));
             assert_eq!(excerpt.as_deref(), expected, "{text:?}");
         }
     }
