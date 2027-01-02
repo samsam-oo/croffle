@@ -10,24 +10,24 @@ use super::{
 };
 use crate::{Fault, db::PgPool};
 
-/// Called in the transaction accepting a message. Group/connected/hidden
-/// work is deliberately not made into an ordinary direct-message replay.
+/// Called in the transaction accepting a message. Non-replayable requests
+/// are tracked too, but their spent attempt prevents startup from running them.
 pub(super) async fn accepted(
     tx: &mut Transaction<'_, Postgres>,
     user: i64,
     model: Option<&ModelOverride>,
 ) -> Result<(), Fault> {
-    // A per-message model/account choice is never persisted. Replaying with
-    // the bot's default could disclose the request to a different provider.
-    if model.is_some() {
-        return Ok(());
-    }
+    // Track even non-replayable waiting messages so suspension can settle
+    // them. A private model choice must never fall back to the bot's default.
     sqlx::query(concat!(
-        "UPDATE croffle.event_records e SET restart_state = 'queued' \
-         FROM croffle.sessions s WHERE e.cursor = $1 AND e.session_id = s.id AND ",
+        "UPDATE croffle.event_records e SET restart_state = 'queued', \
+             restart_attempt = CASE WHEN NOT $2 AND (",
         croffle_engine_records::private_chat!(direct "s"),
+        ") THEN 0 ELSE 1 END \
+         FROM croffle.sessions s WHERE e.cursor = $1 AND e.session_id = s.id",
     ))
     .bind(user)
+    .bind(model.is_some())
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -38,6 +38,17 @@ pub(super) async fn started(
     user: i64,
     turn: i64,
 ) -> Result<(), Fault> {
+    // The live line is FIFO: once this message starts, older queued rows
+    // belong to requests whose senders have already received an ending.
+    sqlx::query(
+        "UPDATE croffle.event_records old SET restart_state = 'done' \
+         FROM croffle.event_records current WHERE current.cursor = $1 \
+             AND old.session_id = current.session_id AND old.cursor < current.cursor \
+             AND old.restart_state = 'queued'",
+    )
+    .bind(user)
+    .execute(&mut **tx)
+    .await?;
     sqlx::query(
         "UPDATE croffle.event_records SET restart_state = 'running', restart_turn = $2 \
         WHERE cursor = $1 AND restart_state = 'queued'",
@@ -45,6 +56,18 @@ pub(super) async fn started(
     .bind(user)
     .bind(turn)
     .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Settle a stored request before returning a refusal, withdrawal or failure.
+pub(super) async fn settled(pool: &PgPool, user: i64) -> Result<(), Fault> {
+    sqlx::query(
+        "UPDATE croffle.event_records SET restart_state = 'done' \
+         WHERE cursor = $1 AND restart_state = 'queued'",
+    )
+    .bind(user)
+    .execute(pool)
     .await?;
     Ok(())
 }
@@ -109,12 +132,25 @@ pub(super) async fn cut(tx: &mut Transaction<'_, Postgres>, session: i64) -> Res
 /// bound, oldest first, also after several interrupted startups.
 pub(super) async fn queued(pool: &PgPool) -> Result<(), Fault> {
     sqlx::query(
-        "WITH waiting AS (SELECT cursor, row_number() OVER (PARTITION BY session_id ORDER BY cursor) AS n \
-         FROM croffle.event_records WHERE restart_state IN ('queued','pending')) \
-         UPDATE croffle.event_records e SET restart_state = CASE WHEN w.n <= $1 \
-             AND e.restart_attempt = 0 THEN 'pending' ELSE 'done' END \
-         FROM waiting w WHERE e.cursor = w.cursor",
-    ).bind(super::MAX_QUEUED as i64).execute(pool).await?;
+        "WITH eligible AS (SELECT e.cursor, e.session_id, e.restart_attempt = 0 \
+             AND NOT EXISTS (SELECT 1 FROM croffle.event_records started \
+                 WHERE started.session_id = e.session_id AND started.kind = 'ai_started' \
+                     AND started.cursor > e.cursor \
+                     AND (e.restart_turn IS NULL OR started.cursor <> e.restart_turn) \
+                     AND (started.text = '' OR EXISTS ( \
+                         SELECT 1 FROM croffle.event_records newer \
+                         WHERE newer.session_id = e.session_id AND newer.kind = 'user' \
+                             AND newer.cursor > e.cursor \
+                             AND started.text = newer.cursor::text))) AS ready \
+         FROM croffle.event_records e WHERE e.restart_state IN ('queued','pending')), \
+         waiting AS (SELECT cursor, ready, row_number() OVER ( \
+             PARTITION BY session_id ORDER BY ready DESC, cursor) AS n FROM eligible) \
+         UPDATE croffle.event_records e SET restart_state = CASE WHEN w.ready AND w.n <= $1 \
+             THEN 'pending' ELSE 'done' END FROM waiting w WHERE e.cursor = w.cursor",
+    )
+    .bind(super::MAX_QUEUED as i64)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 

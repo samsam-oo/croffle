@@ -885,62 +885,78 @@ impl Chat {
         if behind {
             ticket.recorded();
         }
-        if let (Some(user), Some(want)) = (asked, want) {
-            let steered = {
-                let mut steer = pin!(self.steer(&mut ticket, want, user, text, uploads, reply_to));
-                if steers {
-                    let answer = time::timeout(STEER_FIRST, &mut steer).await;
-                    self.dismiss(device, session).await?;
-                    match answer {
-                        Ok(steered) => steered,
-                        Err(_) => steer.await,
-                    }
-                } else {
-                    steer.await
-                }
-            };
-            match steered {
-                Ok(true) => return Ok((user, Answered::Steered)),
-                Ok(false) => {}
-                Err(fault) => {
-                    // The turn stopped with it because messages are taken
-                    // back: no failure when it goes with them.
-                    if ticket.held() {
-                        ticket.after_turn().await;
-                        if !shows(&self.pool, user).await? {
-                            return Ok((user, Answered::Withdrawn));
+        let result = async {
+            if let (Some(user), Some(want)) = (asked, want) {
+                let steered = {
+                    let mut steer =
+                        pin!(self.steer(&mut ticket, want, user, text, uploads, reply_to));
+                    if steers {
+                        let answer = time::timeout(STEER_FIRST, &mut steer).await;
+                        self.dismiss(device, session).await?;
+                        match answer {
+                            Ok(steered) => steered,
+                            Err(_) => steer.await,
                         }
+                    } else {
+                        steer.await
                     }
-                    return Err(fault);
+                };
+                match steered {
+                    Ok(true) => return Ok((user, Answered::Steered)),
+                    Ok(false) => {}
+                    Err(fault) => {
+                        // The turn stopped with it because messages are taken
+                        // back: no failure when it goes with them.
+                        if ticket.held() {
+                            ticket.after_turn().await;
+                            if !shows(&self.pool, user).await? {
+                                return Ok((user, Answered::Withdrawn));
+                            }
+                        }
+                        return Err(fault);
+                    }
                 }
             }
+            ticket.after_turn().await;
+            self.permitted(device, connection).await?;
+            let (recorded, slot) = ticket.into_parts();
+            let lease = Lease::acquire(&self.pool, session, Some(slot)).await?;
+            let turn = Turn {
+                device,
+                session,
+                bots,
+                guests,
+                text,
+                uploads,
+                reply_to,
+                command,
+                request,
+                model,
+                channels,
+                unnamed,
+                opening,
+                asked,
+                recorded,
+                slot: lease.slot.as_ref().filter(|_| connection.is_none()),
+                lease: lease.token,
+                connection,
+            };
+            let result = self.turn(turn).await;
+            lease.release().await;
+            result
         }
-        ticket.after_turn().await;
-        self.permitted(device, connection).await?;
-        let (recorded, slot) = ticket.into_parts();
-        let lease = Lease::acquire(&self.pool, session, Some(slot)).await?;
-        let turn = Turn {
-            device,
-            session,
-            bots,
-            guests,
-            text,
-            uploads,
-            reply_to,
-            command,
-            request,
-            model,
-            channels,
-            unnamed,
-            opening,
-            asked,
-            recorded,
-            slot: lease.slot.as_ref().filter(|_| connection.is_none()),
-            lease: lease.token,
-            connection,
-        };
-        let result = self.turn(turn).await;
-        lease.release().await;
+        .await;
+        if let Some(user) = asked
+            && !matches!(result, Ok((_, Answered::Steered)))
+        {
+            // Aborting a task at process shutdown does not reach here:
+            // genuinely waiting work keeps its durable recovery claim.
+            // What the sender hears counts; without this, the next message to
+            // start settles it.
+            if restart::settled(&self.pool, user).await.is_err() {
+                tracing::warn!(event = "chat_request_not_settled");
+            }
+        }
         result
     }
 
@@ -1005,10 +1021,24 @@ impl Chat {
         // Persist uncertainty before delivery, not after the CLI acknowledges.
         // An unacknowledged steering input must never become a fresh command.
         let mut tx = self.pool.begin().await?;
-        sqlx::query("UPDATE croffle.event_records SET restart_state = 'done' WHERE cursor = $1")
-            .bind(user)
-            .execute(&mut *tx)
-            .await?;
+        let active: Option<bool> = sqlx::query_scalar(
+            "SELECT coalesce(ai_turn = $2, false) AND NOT cancel_requested \
+             FROM croffle.sessions WHERE id = $1 FOR UPDATE",
+        )
+        .bind(ticket.session)
+        .bind(turn)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if active != Some(true) {
+            return Ok(false);
+        }
+        sqlx::query(
+            "UPDATE croffle.event_records SET restart_state = 'done', restart_steering = true \
+             WHERE cursor = $1",
+        )
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
         sqlx::query("UPDATE croffle.event_records SET restart_steering = true WHERE cursor = $1")
             .bind(turn)
             .execute(&mut *tx)
@@ -1022,7 +1052,19 @@ impl Chat {
         };
         if matches!(answer, Ok(false)) {
             let mut tx = self.pool.begin().await?;
-            restart::accepted(&mut tx, user, want.model).await?;
+            // Suspension records an ending even for an input still being
+            // offered. A refused steer may wait only if it has no such ending.
+            sqlx::query("SELECT id FROM croffle.sessions WHERE id = $1 FOR UPDATE")
+                .bind(ticket.session)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query(
+                "UPDATE croffle.event_records SET restart_state = 'queued', restart_steering = false \
+                 WHERE cursor = $1 AND restart_turn IS NULL AND restart_steering",
+            )
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
             sqlx::query(
                 "UPDATE croffle.event_records SET restart_steering = false WHERE cursor = $1",
             )
@@ -1030,6 +1072,13 @@ impl Chat {
             .execute(&mut *tx)
             .await?;
             tx.commit().await?;
+        } else {
+            sqlx::query(
+                "UPDATE croffle.event_records SET restart_steering = false WHERE cursor = $1",
+            )
+            .bind(user)
+            .execute(&self.pool)
+            .await?;
         }
         answer
     }
@@ -1068,11 +1117,24 @@ impl Chat {
         // Locks the session row before the event log, like every writer of
         // a turn's ending.
         close_open(&mut tx, session).await?;
-        if let Some(user) = asked
-            && !shows(&mut *tx, user).await?
-        {
-            self.commit(tx).await?;
-            return Ok((user, Answered::Withdrawn));
+        if let Some(user) = asked {
+            let settled: bool = sqlx::query_scalar(
+                "SELECT coalesce(restart_state = 'done', false) FROM croffle.event_records \
+                 WHERE cursor = $1",
+            )
+            .bind(user)
+            .fetch_one(&mut *tx)
+            .await?;
+            if settled || !shows(&mut *tx, user).await? {
+                sqlx::query(
+                    "UPDATE croffle.event_records SET restart_state = 'done' WHERE cursor = $1",
+                )
+                .bind(user)
+                .execute(&mut *tx)
+                .await?;
+                self.commit(tx).await?;
+                return Ok((user, Answered::Withdrawn));
+            }
         }
         if connection.is_none() && asked.is_none() {
             hidden::show(&mut tx, session, device).await?;
@@ -1104,7 +1166,7 @@ impl Chat {
             // Every turn of a batch names the message it answers.
             let cause = if bots.len() > 1 { Some(user) } else { asked };
             let turns = start_turns(&mut tx, device, &bots, session, cause).await?;
-            if connection.is_none() && bots.len() == 1 {
+            if connection.is_none() {
                 if asked.is_none() {
                     restart::accepted(&mut tx, user, model).await?;
                 }
@@ -2193,6 +2255,60 @@ pub async fn recover(pool: &PgPool) -> Result<(), Fault> {
     )
     .execute(pool)
     .await?;
+    Ok(())
+}
+
+/// Suspension is final for accepted work, unlike process restart. Lock each
+/// chat before settling its waiting requests and interrupting its live turn,
+/// so an immediate resume cannot let an old queue ticket start it again.
+pub async fn suspend(pool: &PgPool) -> Result<(), Fault> {
+    acp::recover(pool).await?;
+    let sessions: Vec<i64> = sqlx::query_scalar("SELECT id FROM croffle.sessions ORDER BY id")
+        .fetch_all(pool)
+        .await?;
+    for session in sessions {
+        let mut tx = pool.begin().await?;
+        sqlx::query("SELECT id FROM croffle.sessions WHERE id = $1 FOR UPDATE")
+            .bind(session)
+            .execute(&mut *tx)
+            .await?;
+        fail_open(&mut tx, session, INTERRUPTED).await?;
+        let waiting: Vec<(i64, i64, i64)> = sqlx::query_as(
+            "SELECT cursor, actor_id, bot_id FROM croffle.events \
+             WHERE session_id = $1 AND cursor IN ( \
+                 SELECT cursor FROM croffle.event_records \
+                 WHERE session_id = $1 AND (restart_state IN ('queued','pending') \
+                     OR kind = 'user' AND restart_state = 'done' AND restart_steering) \
+                     AND restart_turn IS NULL) ORDER BY cursor",
+        )
+        .bind(session)
+        .fetch_all(&mut *tx)
+        .await?;
+        for (user, device, bot) in waiting {
+            let turn = start_turn(&mut tx, device, bot, session, Some(user)).await?;
+            fail_open(&mut tx, session, INTERRUPTED).await?;
+            sqlx::query(
+                "UPDATE croffle.event_records SET restart_state = 'done', restart_turn = $2 \
+                 WHERE cursor = $1",
+            )
+            .bind(user)
+            .bind(turn)
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query(
+            "UPDATE croffle.event_records SET restart_state = 'done' \
+             WHERE session_id = $1 AND restart_state IN ('queued','running','pending','notice')",
+        )
+        .bind(session)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE croffle.sessions SET lease = NULL, lease_expires = NULL WHERE id = $1")
+            .bind(session)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+    }
     Ok(())
 }
 
