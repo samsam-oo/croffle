@@ -676,11 +676,32 @@ async function listsBoth(region) {
 }
 
 /**
+ * Waits until the earlier rows of the open chat have joined its log, which
+ * they do a moment after the last press. It scrolls by itself to stay at its
+ * end meanwhile, and a scroll closes a menu.
+ */
+async function logAtRest(page) {
+  const log = page.getByRole("log").filter({ visible: true });
+  const height = () => log.evaluate((element) => element.scrollHeight);
+  let last = await height();
+  let since = Date.now();
+  await until("the log at rest", async () => {
+    const now = await height();
+    if (now !== last) {
+      last = now;
+      since = Date.now();
+    }
+    return Date.now() - since >= 1000;
+  });
+}
+
+/**
  * Opens Chat details from the menu of the heading `opener` of the chat `title`
  * with both bots, which lists them, the lead first and marked, and goes back to the
  * chat, with the focus on `opener`.
  */
 async function checkDetails(page, opener, title, stage, { fits, axe }) {
+  await logAtRest(page);
   await opener.click();
   await page
     .getByRole("menuitem", { name: "Chat details", exact: true })
