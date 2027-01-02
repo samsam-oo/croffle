@@ -420,8 +420,7 @@ The separate `cards` collection for room offers is unchanged.
 #### Card pictures and photo answers
 
 Proposed [ADR 0435](adr/0435-images-in-question-cards-and-photo-answers.md)
-records owner-approved H option A and the drafted backend contract. No
-photo picker, card picture layout or enlarged-view selection UI is added.
+records owner-approved H option A and the drafted contract.
 
 - **Prompt pictures.** `questions[].images` is an array of
   `{"image":0,"gallery":1}` references; `gallery` is optional and defaults

@@ -23,11 +23,11 @@ The [exact grammar and client contract](rpc.md#explicit-chat-mentions),
 explicit exception from ordinary recall/history. No migration or real-model
 verification is claimed.
 
-Question cards gain a backend-only picture/photo contract in proposed
+Question cards gain pictures and photo answers in proposed
 [ADR 0435](adr/0435-images-in-question-cards-and-photo-answers.md), following
 [0431](adr/0431-questions-without-a-deadline.md). The owner chose H option A
-for both picture placement and a separate photo-answer question; the
-approved UI is not implemented in this scope. Cards can reference several
+for both picture placement and a separate photo-answer question, and the
+app shows both. Cards can reference several
 visible chat galleries of the same bot, chat and turn. Answer photos use
 existing image uploads: six per card, 4 MiB each, 8 MiB total.
 `QuestionsGet` keeps photo
@@ -807,7 +807,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0433](adr/0433-tables-tool-steps-questions-and-pictures-in-chats.md) | Tables, tool steps, questions and pictures in chats | proposed; owner directions with confirmed drafts, 2027-01-01: tables as a numbered sheet, one line for an opened tool step, a question that leaves the text before it in view, smooth large pictures; limits drafted; amends 0081, 0113, 0178, 0356 and 0378 in part |
 | [0441](adr/0441-livelier-characters.md) | Livelier characters, larger in the chat list | proposed; livelier, cuter characters that hold still beside messages and move by the title, and moderately larger ones in the chat list, owner-directed 2027-01-01 with confirmed drafts of the face, the bodies, the strength and the sizes; gestures between moods, answers to the pointer and limits drafted. Amends 0103, 0300, 0328 and 0352 in part. Not verified in Safari or on real phones |
 | [0442](adr/0442-new-chat-composer-and-the-phone-keyboard.md) | New chat's composer at the bottom, and the phone's keyboard | proposed; owner directions 2027-01-01: on a phone New chat's large composer right above the keyboard, Enter adds a line on an iPhone and iPad, "Jump to latest" keeps the keyboard; an attached iPad keyboard, further fields and the place of errors drafted; amends 0377 and 0059 in part |
-| [0435](adr/0435-images-in-question-cards-and-photo-answers.md) | Images in question cards and photo answers | proposed; owner chose H option A for question pictures and a separate photo-answer type, including several galleries, 2027-01-01. Backend/RPC/model contract only; migration `0221` changes `events_image_kind` and adds a nullable retry digest to `asking`, no table. Photo retention and upgrade/backup limits linked above; no new UI or verification claim |
+| [0435](adr/0435-images-in-question-cards-and-photo-answers.md) | Images in question cards and photo answers | proposed; owner chose H option A for question pictures and a separate photo-answer type, including several galleries, 2027-01-01. Engine contract and the app's card pictures, choosing in the large view and photo input; migration `0221` changes `events_image_kind` and adds a nullable retry digest to `asking`, no table. Photo retention and upgrade/backup limits linked above; no real phone or AI verified |
 | [0423](adr/0423-node-coding-workers.md) | Node coding workers over ACP | proposed; node delegation, questions, approvals, wake and lazy progress owner-directed; adapter pin, limits and RPC drafted; no activity UI |
 | [0437](adr/0437-ask-the-owner-by-tool.md) | Ask the owner by tool | proposed; owner-directed removal of the model's offer form, room-only `/ask_owner` with unchanged two-step consent drafted |
 | [0438](adr/0438-room-refusals-in-the-bots-own-words.md) | Room refusals in the bot's own words | proposed; owner-directed 2027-01-02: remove model-selected `decline` and fixed refusal text; ordinary conversation and refusals use `reply`, offers only for private information or owner decisions, never private-context extraction or bypass attempts; privacy guidance, internal-format blocking, engine failures and owner-selected Decline unchanged; would amend 0159 item 5 and 0403 section 6 in part; two authored refusal fixtures replace historical captures, not new CLI verification |
