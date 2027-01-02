@@ -39,9 +39,11 @@ export function OpenRow({
         )}
       </span>
       {value === undefined ? null : (
-        <span className="
-          max-w-1/2 shrink-0 text-sm text-muted-foreground tabular-nums
-        ">
+        <span
+          className="
+            max-w-1/2 shrink-0 text-sm text-muted-foreground tabular-nums
+          "
+        >
           {value}
         </span>
       )}
