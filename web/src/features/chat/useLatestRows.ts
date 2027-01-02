@@ -34,12 +34,20 @@ interface Opened {
   readonly chat: bigint | string;
   /** The first row shown; null for all of them, undefined before any came. */
   readonly first: string | null | undefined;
+  /** Another number each time other rows than before come first. */
+  readonly step: number;
   /** The entrance is over. */
   readonly rested: boolean;
   /** The loaded head, to distinguish a prepend from a newly opened chat. */
   readonly head?: string | undefined;
   /** A costly older page, not the chat's opening animation. */
   readonly paging?: boolean;
+}
+
+/** Earlier rows about to join those of `step`, from `first` on. */
+interface Joined {
+  readonly step: number;
+  readonly first: string | null;
 }
 
 /** The next rows above `start`, with one indivisible message always allowed. */
@@ -84,15 +92,29 @@ export function useLatestRows<Row extends { readonly id: string }>(
   const [stored, setOpened] = useState<Opened>({
     chat,
     first: undefined,
+    step: 0,
     rested: false,
   });
+  // Rows join in a transition, and React keeps nothing that a render corrects
+  // in a state with one still to come: each render would correct it again, and
+  // what is then set after each commit renders once more, without an end. So
+  // it has a state of its own, which no render corrects.
+  const [joined, setJoined] = useState<Joined | null>(null);
   let opened = stored;
   if (opened.chat !== chat) {
-    opened = { chat, first: undefined, rested: false };
+    opened = { chat, first: undefined, step: stored.step + 1, rested: false };
+  } else if (joined?.step === opened.step) {
+    const { first, step } = joined;
+    opened = { ...opened, first, step: step + 1, rested: true };
   }
   if (whole) {
     if (opened.first !== null) {
-      opened = { ...opened, first: null, paging: false };
+      opened = {
+        ...opened,
+        first: null,
+        step: opened.step + 1,
+        paging: false,
+      };
     }
   } else if (opened.first === null && cost !== undefined) {
     const before = rows.findIndex(({ id }) => id === opened.head);
@@ -106,7 +128,13 @@ export function useLatestRows<Row extends { readonly id: string }>(
       }
       if (text > PAGE_TEXT) {
         const first = rows[pageStart(rows, before, cost)]?.id ?? null;
-        opened = { ...opened, first, paging: true, rested: true };
+        opened = {
+          ...opened,
+          first,
+          step: opened.step + 1,
+          paging: true,
+          rested: true,
+        };
       }
     }
   }
@@ -126,7 +154,7 @@ export function useLatestRows<Row extends { readonly id: string }>(
     setOpened(opened);
   }
 
-  const { first, rested, paging } = opened;
+  const { first, step, rested, paging } = opened;
   // A first row that is gone, as live messages trim the oldest, leaves only
   // rows after it: all of them show.
   const start =
@@ -144,9 +172,9 @@ export function useLatestRows<Row extends { readonly id: string }>(
   const next = nextStart > 0 ? (rows[nextStart]?.id ?? null) : null;
   const showEarlier = useCallback(() => {
     setOpened((now) =>
-      now.chat === chat && now.first === first ? { ...now, first: next } : now,
+      now.step === step ? { ...now, first: next, step: step + 1 } : now,
     );
-  }, [chat, first, next]);
+  }, [step, next]);
 
   // When the page was last in use, across the joins.
   const used = useRef(Number.NEGATIVE_INFINITY);
@@ -181,18 +209,14 @@ export function useLatestRows<Row extends { readonly id: string }>(
         return;
       }
       startTransition(() => {
-        setOpened((now) =>
-          now.chat === chat && now.first === first
-            ? { ...now, first: next, rested: true }
-            : now,
-        );
+        setJoined({ step, first: next });
       });
     };
     timer = window.setTimeout(join, paging || rested ? BREATH : ENTRANCE);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [earlier, chat, first, next, rested, paging]);
+  }, [earlier, step, next, rested, paging]);
 
   const shown = useMemo(
     () => (start > 0 ? rows.slice(start) : rows),
