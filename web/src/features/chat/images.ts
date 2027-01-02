@@ -12,7 +12,7 @@ import { MAX_IMAGE_BYTES, type Engine, type SentImage } from "../connection";
 import { dataUrl } from "../connection/dataUrl";
 import { keepAs } from "./thumbnails";
 
-const NONE: ReadonlyMap<number, SentImage | null> = new Map();
+const NONE: ReadonlyMap<string, SentImage | null> = new Map();
 
 /** The waits before asking again for what another server has yet to bring. */
 const WAITS_MS = [1000, 1000, 2000, 3000, 5000, 8000, 13_000, 21_000];
@@ -88,92 +88,125 @@ export async function chatImage(
   return image;
 }
 
-export interface MessageImages {
+/** Images by where they are, a message's event and an index: `1024:0`. */
+interface Pictures {
   /**
-   * Each image by its index, null for one that could not be loaded; one still
-   * on its way is left out.
+   * Each image, null for one that could not be loaded; one still on its way is
+   * left out.
    */
-  readonly images: ReadonlyMap<number, SentImage | null>;
+  readonly images: ReadonlyMap<string, SentImage | null>;
   /** Loads an image that failed again. */
-  readonly retry: (index: number) => void;
+  readonly retry: (place: string) => void;
 }
 
 /**
- * The `count` images of the event at `cursor`, loaded while `active`. Once it
- * is not, or the message goes, what is on its way is dropped and what was
- * loaded let go. Another device, event log, or message starts over.
+ * The images at `places`, loaded while `active`. Once it is not, or the caller
+ * goes, what is on its way is dropped and what was loaded let go. Another
+ * device, event log, or other places start over.
  */
-export function useMessageImages(
+export function usePictures(
   { key, log = 0 }: Pick<Engine, "key" | "log">,
-  cursor: bigint,
-  count: number,
+  places: readonly string[],
   active: boolean,
-): MessageImages {
-  const scope = active && key !== "" ? [key, log, cursor].join(":") : "";
+): Pictures {
+  const wanted = [...new Set(places)].join(" ");
+  const scope =
+    active && key !== "" && wanted !== ""
+      ? [key, String(log), wanted].join(" ")
+      : "";
   const [held, setHeld] = useState({ scope, images: NONE });
   if (held.scope !== scope) {
     setHeld({ scope, images: NONE });
   }
-  const load = useRef<((index: number) => void) | null>(null);
+  const load = useRef<((place: string) => void) | null>(null);
 
   useEffect(() => {
     if (scope === "") {
       return;
     }
     const abort = new AbortController();
-    const asked = new Map<number, AbortController>();
-    const start = (index: number) => {
-      asked.get(index)?.abort();
+    const asked = new Map<string, AbortController>();
+    const start = (place: string) => {
+      const [cursor = "", index] = place.split(":");
+      asked.get(place)?.abort();
       const own = new AbortController();
-      asked.set(index, own);
+      asked.set(place, own);
       const signal = AbortSignal.any([abort.signal, own.signal]);
       const settle = (image: SentImage | null) => {
         if (!signal.aborted) {
           setHeld((current) =>
             current.scope === scope
-              ? { scope, images: new Map(current.images).set(index, image) }
+              ? { scope, images: new Map(current.images).set(place, image) }
               : current,
           );
         }
       };
       whenThere(
-        () => chatImage(key, cursor, index, signal),
+        () => chatImage(key, BigInt(cursor), Number(index), signal),
         signal,
         () => {
           settle(null);
         },
       )
         .then(async (image) => {
-          keepAs(
-            image,
-            `${key}:${String(log)}`,
-            `${String(cursor)}:${String(index)}`,
-          );
+          keepAs(image, `${key}:${String(log)}`, place);
           return { image, url: await dataUrl(image) };
         })
         .then(settle, () => {
           settle(null);
         });
     };
-    for (let index = 0; index < count; index += 1) {
-      start(index);
+    for (const place of wanted.split(" ")) {
+      start(place);
     }
     load.current = start;
     return () => {
       load.current = null;
       abort.abort();
     };
-  }, [scope, key, log, cursor, count]);
+  }, [scope, key, log, wanted]);
 
   return {
     images: held.scope === scope ? held.images : NONE,
-    retry: (index) => {
+    retry: (place) => {
       setHeld((current) => {
         const images = new Map(current.images);
-        images.delete(index);
+        images.delete(place);
         return { ...current, images };
       });
-      load.current?.(index);
+      load.current?.(place);
+    },
+  };
+}
+
+export interface MessageImages {
+  /** As in `Pictures`, each image by its index. */
+  readonly images: ReadonlyMap<number, SentImage | null>;
+  /** Loads an image that failed again. */
+  readonly retry: (index: number) => void;
+}
+
+/** The `count` images of the event at `cursor`; see `usePictures`. */
+export function useMessageImages(
+  engine: Pick<Engine, "key" | "log">,
+  cursor: bigint,
+  count: number,
+  active: boolean,
+): MessageImages {
+  const places = Array.from(
+    { length: count },
+    (_, index) => `${String(cursor)}:${String(index)}`,
+  );
+  const { images, retry } = usePictures(engine, places, active);
+  return {
+    images: new Map(
+      places.flatMap((place, index) => {
+        const image = images.get(place);
+        return image === undefined ? [] : [[index, image] as const];
+      }),
+    ),
+    retry: (index) => {
+      retry(`${String(cursor)}:${String(index)}`);
     },
   };
 }

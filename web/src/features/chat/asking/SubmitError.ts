@@ -12,6 +12,11 @@ export class SubmitError extends Error {
     this.problem = problem;
   }
 
+  /** The photos were uploaded too long ago, or are used already. */
+  get photosGone(): boolean {
+    return this.problem === "chatAsking.send.photosGone";
+  }
+
   override get message(): string {
     return t(this.problem);
   }

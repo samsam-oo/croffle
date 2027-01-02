@@ -3,7 +3,7 @@ import { useEffect, useEffectEvent, type RefObject } from "react";
 import { modalOpen } from "../../ui";
 
 /** Fields that take a paste themselves. */
-const EDITABLE = "input, select, textarea, [contenteditable]";
+export const EDITABLE = "input, select, textarea, [contenteditable]";
 
 /** The files of a paste, none when it is of text. */
 export function pastedFiles(data: DataTransfer | null): readonly File[] {

@@ -25,6 +25,7 @@ import { archived } from "./archived";
 import { inbox } from "./inbox";
 import { jobs } from "./jobs";
 import { MANAGED, MANAGER, NODE_TOKEN, managedChats } from "./manage";
+import { drawing, uploadSlowly } from "./asks";
 import { imageOf } from "./media";
 import { messageAt } from "./rooms";
 import { installFixtureRpc } from "./rpc";
@@ -1567,9 +1568,17 @@ export function installFixtureApi(): void {
             : Response.json(result),
       );
     }
+    if (method === "POST" && url.pathname === "/api/chat/images") {
+      return init?.body instanceof Blob
+        ? uploadSlowly(init.body)
+        : Promise.resolve(Response.json({ error: "invalid" }, { status: 400 }));
+    }
     const image = /^\/api\/chat\/images\/(\d+)\/(\d+)$/u.exec(url.pathname);
     const pictured =
       image === null ? undefined : messageAt(BigInt(image[1] ?? 0));
+    const drawn =
+      image === null ? undefined : drawing(image[1] ?? "", Number(image[2]));
+    if (drawn !== undefined) return drawn;
     if (pictured !== undefined) return imageOf(pictured, Number(image?.[2]));
     // The list asks for it while the preview is still mounting.
     if (url.origin === window.location.origin && url.pathname === "/api/inbox")

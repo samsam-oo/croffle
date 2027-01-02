@@ -38,6 +38,8 @@ export function isBlank(answer: Answer | undefined): boolean {
   if ("option" in answer) return answer.option === "";
   if ("options" in answer) return answer.options.length === 0;
   if ("other" in answer) return answer.other.trim() === "";
+  if ("photos" in answer) return answer.photos.length === 0;
+  if ("image_ids" in answer) return answer.image_ids.length === 0;
   const { value } = answer;
   if (typeof value === "string") return value.trim() === "";
   return (
@@ -88,7 +90,9 @@ export function visibleQuestions(
 /** The answer a question's default stands for, for the user to confirm. */
 function defaultAnswer(question: Question): Answer | undefined {
   const { type, default: value } = question;
-  if (value === undefined || type === "file") return undefined;
+  if (value === undefined || type === "file" || type === "photo") {
+    return undefined;
+  }
   if (Array.isArray(value)) {
     return { state: "answered", options: value as readonly string[] };
   }
@@ -132,6 +136,10 @@ function missing(question: Question): string {
     case "file":
       return t(
         skip ? "chatAsking.problem.fileOrSkip" : "chatAsking.problem.file",
+      );
+    case "photo":
+      return t(
+        skip ? "chatAsking.problem.photoOrSkip" : "chatAsking.problem.photo",
       );
     case "date_range":
       return t(
@@ -242,6 +250,8 @@ export function answerProblem(
       ? t("chatAsking.choice.atMost", { max: String(max) })
       : null;
   }
+  // The card takes no more photos than fit.
+  if (!("value" in answer)) return null;
   const { value } = answer;
   if (typeof value === "string") return textProblem(value, question);
   if (typeof value === "number") return numberProblem(value, question);
@@ -260,19 +270,30 @@ export function answerProblem(
 
 /**
  * What is sent: the visible questions only, those left empty as skipped.
- * They must have no problem.
+ * They must have no problem. `uploads` are those of the photos, by their ID.
  */
 export function answersToSend(
   questions: readonly Question[],
   draft: Draft,
+  uploads: ReadonlyMap<number, string> = new Map(),
 ): Answers {
   return Object.fromEntries(
     questions.map(({ id }): [string, Answer] => {
       const answer = draft.get(id);
-      return [
-        id,
-        answer === undefined || isBlank(answer) ? { state: "skipped" } : answer,
-      ];
+      if (answer === undefined || isBlank(answer)) {
+        return [id, { state: "skipped" }];
+      }
+      return answer.state === "answered" && "photos" in answer
+        ? [
+            id,
+            {
+              state: "answered",
+              image_ids: answer.photos.flatMap(
+                (photo) => uploads.get(photo.id) ?? [],
+              ),
+            },
+          ]
+        : [id, answer];
     }),
   );
 }

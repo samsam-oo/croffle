@@ -35,6 +35,7 @@ export function inlineQuestion(item: Item, requests: readonly AskRequest[]) {
     (presentation !== "form" && presentation !== "quick_reply") ||
     description !== undefined ||
     question.description !== undefined ||
+    question.images !== undefined ||
     question.reason !== undefined ||
     question.recommended !== undefined ||
     question.recommendation_reason !== undefined ||

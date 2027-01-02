@@ -49,6 +49,7 @@ const TYPES: Readonly<Record<QuestionType, true>> = {
   color: true,
   location: true,
   entity_select: true,
+  photo: true,
 };
 
 const STATES: Readonly<Record<FriendAsk["state"], true>> = {
@@ -92,6 +93,17 @@ function strings(...values: readonly unknown[]): void {
   }
 }
 
+/** A picture the card names; `image` is missing on an option without one. */
+function pictureRef({ image, image_cursor: cursor }: Fields): void {
+  if (
+    image !== undefined &&
+    !(Number.isSafeInteger(image) && Number(image) >= 0)
+  ) {
+    throw invalid();
+  }
+  if (cursor !== undefined) matching(cursor, DECIMAL);
+}
+
 /**
  * Checks what the card builds on; the engine checked the prompt's rules
  * before it stored it.
@@ -123,7 +135,13 @@ function askRequest(value: unknown): AskRequest {
       for (const option of items(question["options"])) {
         const { id, label } = fields(option);
         strings(id, label);
+        pictureRef(fields(option));
       }
+    }
+    // The cursor of older cards, for all their options.
+    pictureRef({ image_cursor: question["image_cursor"] });
+    for (const image of items(question["images"] ?? [])) {
+      pictureRef(fields(image));
     }
   }
   return value as AskRequest;
@@ -159,8 +177,16 @@ export async function getAsking(key: string): Promise<{
   const reply = fields(
     await requestPlain(RpcMethod.QUESTIONS_GET, key, MAX_LIST_BYTES),
   );
+  const requests = items(reply["requests"]).map(askRequest);
+  // Apart, as older pages do not know their questions.
+  const photos = items(reply["photo_requests"] ?? []).map(askRequest);
   return {
-    requests: items(reply["requests"]).map(askRequest),
+    requests:
+      photos.length === 0
+        ? requests
+        : [...requests, ...photos].sort(
+            (a, b) => Number(a.turn) - Number(b.turn),
+          ),
     cards: items(reply["cards"] ?? []).map(friendAsk),
   };
 }
@@ -189,6 +215,8 @@ function submitProblemKey(error: unknown): PlainKey {
       return "chatAsking.send.closed";
     case "invalid":
       return "chatAsking.send.refused";
+    case "invalid_upload":
+      return "chatAsking.send.photosGone";
     case "limited":
       return "chatAsking.send.limited";
     default:

@@ -9,6 +9,8 @@ import {
 } from "./FieldInputs";
 import { FileInput } from "./FileInput";
 import { RankingInput } from "./RankingInput";
+import { PhotoInput } from "./PhotoInput";
+import type { PhotoLine } from "./photos";
 import type { Presentation } from "./types";
 import type { WidgetProps } from "./widget";
 
@@ -17,6 +19,8 @@ type Props = WidgetProps & {
   /** The bot's latest screenshot as a `data:` URL, if this page has one. */
   readonly screenshot?: string | undefined;
   readonly presentation: Presentation;
+  /** For a question answered with photos, which the card keeps. */
+  readonly photos?: PhotoLine | undefined;
 };
 
 function Widget(props: Props) {
@@ -49,6 +53,10 @@ function Widget(props: Props) {
       return <ColorInput {...shared} />;
     case "file":
       return <FileInput {...shared} />;
+    case "photo":
+      return props.photos === undefined ? null : (
+        <PhotoInput question={question} answer={answer} field={props.photos} />
+      );
   }
 }
 

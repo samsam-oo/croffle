@@ -225,6 +225,8 @@ export type Item =
       readonly key: string;
       readonly botId: bigint;
       readonly resolved: Resolved;
+      /** The event that closed it. */
+      readonly cursor: bigint;
       /** Who answered. */
       readonly actorId: bigint;
     }
@@ -1634,6 +1636,7 @@ function readLog(
           key: place?.key ?? key,
           botId,
           resolved,
+          cursor: event.cursor,
           actorId,
         };
         const current = turns.get(botId);

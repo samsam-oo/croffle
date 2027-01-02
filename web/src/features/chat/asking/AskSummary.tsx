@@ -1,6 +1,8 @@
 import { MessageCircleQuestionMark } from "lucide-react";
 
 import { useT, type PlainKey } from "../../../i18n";
+import type { Engine } from "../../connection";
+import { ImageGallery } from "../ImageGallery";
 import { PlainText } from "../PlainText";
 import type { Resolved } from "./resolved";
 
@@ -20,7 +22,14 @@ const unanswered: ReadonlyMap<string, PlainKey> = new Map([
 ]);
 
 /** The engine writes `<title>: <answer>`. Later colons can be user text. */
-function AnswerLine({ line }: { readonly line: string }) {
+function AnswerLine({
+  line,
+  photos,
+}: {
+  readonly line: string;
+  /** Whether any answer is photos, which the engine only counts. */
+  readonly photos: boolean;
+}) {
   const t = useT();
   const colon = line.indexOf(": ");
   if (colon <= 0 || colon + 2 === line.length) {
@@ -28,7 +37,12 @@ function AnswerLine({ line }: { readonly line: string }) {
   }
 
   const question = line.slice(0, colon);
-  const answer = line.slice(colon + 2);
+  const said = line.slice(colon + 2);
+  const count = photos ? /^([1-6]) photos?$/u.exec(said)?.[1] : undefined;
+  const answer =
+    count === undefined
+      ? said
+      : t("chatAsking.summary.photos", { count: Number(count) });
   const standalone = question.endsWith("?") || question.endsWith("？");
   // A label with a colon of its own has no unambiguous split.
   if (!standalone && answer.includes(": ")) {
@@ -65,14 +79,19 @@ function AnswerLine({ line }: { readonly line: string }) {
 /** A question once it is closed: what was asked, and what was answered. */
 export function AskSummary({
   resolved,
+  cursor,
+  engine,
   actor,
 }: {
   readonly resolved: Resolved;
+  /** The event that closed it, which has the photos. */
+  readonly cursor: bigint;
+  readonly engine: Pick<Engine, "key" | "log">;
   /** Who answered, already named. */
   readonly actor: string;
 }) {
   const t = useT();
-  const { status, title, summary } = resolved;
+  const { status, title, summary, photos } = resolved;
   return (
     <div
       className="
@@ -98,7 +117,7 @@ export function AskSummary({
           {summary.split("\n").map((line, index) => (
             // A closed summary never changes, and lines may repeat.
             <li key={index}>
-              <AnswerLine line={line} />
+              <AnswerLine line={line} photos={photos > 0} />
             </li>
           ))}
         </ul>
@@ -112,6 +131,9 @@ export function AskSummary({
           }
         />
       </p>
+      {photos === 0 ? null : (
+        <ImageGallery small engine={engine} cursor={cursor} count={photos} />
+      )}
     </div>
   );
 }

@@ -107,6 +107,8 @@ async function openQuestion(
     others.length > 0 ||
     // Its options need the picture of the screen beside them.
     question.screen === true ||
+    // As does one about pictures.
+    question.images !== undefined ||
     // Its answer follows a step in the bot's browser, which the card opens.
     question.take_control === true
   ) {

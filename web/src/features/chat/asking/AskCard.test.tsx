@@ -9,6 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
+import { PNG } from "../../../test/socket";
 import { AskCard } from "./AskCard";
 import type { Prompt, Question, Submission } from "./types";
 
@@ -538,4 +539,46 @@ describe("a wizard", () => {
     expect(screen.getByText("Question 1 of 2")).toBeInTheDocument();
     expect(screen.getByRole("group", { name: /^Which color/u })).toHaveFocus();
   });
+});
+
+it("shows pictures below the question, and keeps options with pictures out of the quick reply", async () => {
+  const asked: string[] = [];
+  vi.stubGlobal("fetch", (path: string) => {
+    asked.push(path);
+    return Promise.resolve(
+      asked.length === 1
+        ? Response.json({ error: "not_found" }, { status: 404 })
+        : new Response(Uint8Array.from(PNG), {
+            headers: { "Content-Type": "image/png" },
+          }),
+    );
+  });
+  const { onSubmit, user } = ask({
+    title: "Which color?",
+    presentation: "quick_reply",
+    questions: [
+      {
+        ...color,
+        images: [{ image: 1, image_cursor: "42" }],
+        options: [
+          { id: "red", label: "Red", image: 0, image_cursor: "42" },
+          { id: "blue", label: "Blue" },
+        ],
+      },
+    ],
+  });
+  // A failed picture neither hides the question nor keeps it from an answer.
+  await user.click(
+    await screen.findByRole("button", { name: "Retry image 1" }),
+  );
+  await user.click(await screen.findByRole("button", { name: "Open image 1" }));
+  expect(screen.getByRole("dialog")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Choose this one" })).toBeNull();
+  await user.keyboard("{Escape}");
+  expect(asked.filter((path) => path.endsWith("/42/1"))).toHaveLength(2);
+
+  await user.click(radio("Red"));
+  expect(onSubmit).not.toHaveBeenCalled();
+  await user.click(button("Send answer"));
+  expect(onSubmit).toHaveBeenCalledOnce();
 });

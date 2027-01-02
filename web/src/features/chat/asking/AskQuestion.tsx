@@ -6,7 +6,9 @@ import { Button, cn } from "../../../ui";
 import { PlainText } from "../PlainText";
 import { canSkip } from "./answers";
 import { AnswerField } from "./FieldInputs";
+import type { PhotoField } from "./photos";
 import { QuestionInput } from "./QuestionInput";
+import { QuestionPictures } from "./QuestionPictures";
 import { QuickOptions } from "./QuickOptions";
 import type { Answer, Presentation, Question } from "./types";
 
@@ -37,6 +39,8 @@ interface Props {
   readonly screenshot?: string | undefined;
   /** Shows the bot's default browser; it answers nothing. */
   readonly onOpenBrowser: () => void;
+  /** For a question answered with photos. */
+  readonly photos?: PhotoField | undefined;
 }
 
 /** One question: why it is asked, its input, and the ways to not use that. */
@@ -53,6 +57,7 @@ export function AskQuestion({
   deviceKey,
   screenshot,
   onOpenBrowser,
+  photos,
 }: Props) {
   const t = useT();
   const id = useId();
@@ -84,9 +89,11 @@ export function AskQuestion({
     way === "other" ||
     (way === "input" &&
       (question.type === "text" || question.type === "textarea"));
+  // Its input has a line for it, so that nothing below moves.
+  const tells = question.type === "photo" && way === "input";
   const described = [
     question.description === undefined ? null : descriptionId,
-    problem === null ? null : problemId,
+    problem === null && !tells ? null : problemId,
     free ? newlineId : null,
   ].filter((part) => part !== null);
 
@@ -162,6 +169,10 @@ export function AskQuestion({
         </p>
       )}
 
+      {question.images === undefined || question.images.length === 0 ? null : (
+        <QuestionPictures question={question} deviceKey={deviceKey} />
+      )}
+
       {question.take_control === true ? (
         <Button
           variant="secondary"
@@ -189,6 +200,7 @@ export function AskQuestion({
           deviceKey={deviceKey}
           screenshot={screenshot}
           presentation={presentation}
+          photos={photos && { ...photos, lineId: problemId, missing: problem }}
         />
       ) : (
         <QuickOptions question={question} onAnswer={onQuickAnswer} />
@@ -251,7 +263,7 @@ export function AskQuestion({
         </p>
       ) : null}
 
-      {problem === null ? null : (
+      {problem === null || tells ? null : (
         <p id={problemId} className="text-sm text-destructive">
           {problem}
         </p>
