@@ -123,27 +123,40 @@ export function askSummary(
     .join("\n");
 }
 
+type Rgb = readonly [red: number, green: number, blue: number];
+
+/** What the made-up screenshots are drawn in, whatever the theme. */
+const PAPER: Rgb = [255, 255, 255];
+const DOT: Rgb = [113, 113, 122];
+const SHADE: Rgb = [228, 228, 231];
+const LINE: Rgb = [212, 212, 216];
+
 /** A made-up screenshot: a table in one of the styles, or a list of steps. */
 function draw(style: number): Promise<Blob> {
   const [width, height] = style === 4 ? [760, 800] : [960, 720];
   const canvas = new OffscreenCanvas(width, height);
   const context = canvas.getContext("2d");
   if (context === null) throw new Error("No canvas");
-  const box = (color: string, ...at: [number, number, number, number]) => {
-    context.fillStyle = color;
-    context.fillRect(...at);
+  const box = (
+    color: Rgb,
+    ...[x, y, wide, high]: [number, number, number, number]
+  ) => {
+    const pixels = new ImageData(wide, high);
+    for (let at = 0; at < pixels.data.length; at += 4) {
+      pixels.data.set([...color, 255], at);
+    }
+    context.putImageData(pixels, x, y);
   };
-  box("white", 0, 0, width, height);
+  box(PAPER, 0, 0, width, height);
   context.font = "30px sans-serif";
   const say = (text: string, x: number, y: number) => {
-    context.fillStyle = "black";
     context.fillText(text, x, y);
   };
   if (style === 4) {
     say("4 tools used · 1 min 2 s", 60, 90);
     ["Searched the web", "Read a file", "Ran the tests", "Built it"].forEach(
       (step, index) => {
-        box("gray", 66, 168 + index * 110, 10, 10);
+        box(DOT, 66, 168 + index * 110, 10, 10);
         say(step, 110, 184 + index * 110);
       },
     );
@@ -160,11 +173,11 @@ function draw(style: number): Promise<Blob> {
   rows.forEach((row, index) => {
     const y = 140 + index * 96;
     if (style === 2 ? index === 0 : style === 3 && index % 2 === 0) {
-      box("gainsboro", 60, y, 840, 96);
+      box(SHADE, 60, y, 840, 96);
     }
-    if (style < 2) box("silver", 60, y, 840, 2);
+    if (style < 2) box(LINE, 60, y, 840, 2);
     row.forEach((cell, column) => {
-      if (style < 2) box("silver", 60 + column * 280, y, 2, 96);
+      if (style < 2) box(LINE, 60 + column * 280, y, 2, 96);
       say(cell, 84 + column * 280, y + 60);
     });
     if (style === 1) say(String(index + 1), 24, y + 60);
