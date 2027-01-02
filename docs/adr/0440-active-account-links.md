@@ -31,6 +31,26 @@ issuance at 100 open links per kind and scope. Accept a custom instant up to
 digest until the link ends. Replays get no second credential. See the
 [wire contract](../rpc.md#active-account-links).
 
+### Screens
+
+Drafted for the owner and confirmed on 2027-01-01 (sheets L-1, N-1, N-2):
+
+- **Pair another device** (Devices, and Edit profile in Friends) and **Invite
+  member** first ask for the expiry, as six buttons, and for **Reusable**, which
+  is off. A day of one's own ends at 11:59 pm local time. Five minutes and one
+  use now take one more press. Reuse without expiry gets no warning.
+- Devices lists this account's usable sign-in links and Members the
+  invitations, three at most, with who made an invitation. **Issued links**
+  (Settings → Connections, `/settings/links`) has both kinds, ten at a time.
+  Cancelling asks first. Ended links are not listed, so there are no states to
+  filter by, unlike in the sheet.
+
+Drafted in the code: links carry `issued_by`, which the sheets needed for the
+name. An expired link leaves the list by this device's clock, or earlier when
+the engine reports it. The address leaves the dialog after the link's
+lifetime, whatever that clock says. A limit that is reached says to cancel a
+link. Five minutes reads as a duration, the others as a date and time.
+
 ## Alternatives considered
 
 Keeping a 90-day history was rejected. Invalidating every link on any
@@ -44,8 +64,8 @@ shared database first. Disconnect revokes the active device and its linked
 node. A permanent reusable link is a standing bearer credential; protect it
 like a device key. The digest set grows with successful uses until the link
 ends. [Security](../security.md#pairing-and-devices) describes the boundaries.
-This change adds the engine contract and client claim/logout behavior, not
-link management screens.
+Not tried on a
+real iPhone, where iOS draws the date field.
 
 ## Open questions
 

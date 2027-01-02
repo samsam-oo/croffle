@@ -1099,13 +1099,23 @@ separate from what your bots remember about you in [USER](docs/documents.md#user
 
 **Choose the right link.** All device pairing links grant
 access to a whole account. Send them privately only to the intended
-device. The default is one use within five minutes. Use an engine address
-the recipient can reach; `localhost` is their computer, not yours.
+device. Use an engine address the recipient can reach; `localhost` is
+their computer, not yours.
+
+Choose how long a link works before you make it: five minutes (the default),
+an hour, a day, a week, until the evening of a day within the next year, or
+with no expiry. It works once unless you check **Reusable**. The address shows
+only then. If you lose it, cancel the link and make another.
+
+**See or cancel links.** Settings → Connections → **Devices** lists your own
+pairing links that still work, and Settings → Administration → **Members** the
+invitations of every owner and admin. **Issued links**, under Connections, has
+them all. Used, expired and cancelled links are gone for good. Up to 5 of your
+pairing links can have no expiry.
 
 **Upgrade:** back up the database before migration `0223` and update the
 engine and web assets together. The [account link API](docs/rpc.md#active-account-links)
-supports longer lifetimes, no expiry, reuse and cancellation. This change
-does not add management screens. Keep a reusable link private even after
+supports longer lifetimes, no expiry, reuse and cancellation. Keep a reusable link private even after
 use. Cancelling it won't undo access already granted. Revoke any unexpected
 devices separately. Links made by server commands and node links still
 work once for five minutes.
@@ -3422,6 +3432,7 @@ Each address starts with your engine's own, for example
 | `/chats/people/join` | Join a room with a legacy invitation. |
 | `/settings/federation` | Settings → Administration → Federation (owner and admins only). |
 | `/settings/members` | Settings → Administration → Members (owner and admins only). |
+| `/settings/links` | Settings → Connections → Issued links: the pairing and invitation links that still work. |
 | `/chats/shared/<ROOM_ID>` | A shared conversation you belong to, not an invitation. |
 | `/chats/new?bots=7,3` | A new chat with bots 7 and 3 chosen, 1 to 64 of them, each once; the first is the lead. |
 | `/chats` | The chat list, on a phone. |

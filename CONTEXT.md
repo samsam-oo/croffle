@@ -42,9 +42,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0440](docs/adr/0440-active-account-links.md)): app-issued device and
   invitation links support selectable expiry, no expiry, reuse, active-only
   listing and cancellation. Sign-in links belong to one account; all managers
-  share invitations. Disconnect revokes the active device and its links, not
+  share invitations. **Pair another device** and **Invite member** ask for the
+  expiry and reuse first. Devices and Members list their usable links, and
+  Settings → Connections → Issued links has both kinds. Disconnect revokes the active device and its links, not
   other devices' links. [RPC](docs/rpc.md#active-account-links), migration
-  `0223` on the existing tables. Back up first. No management screens here.
+  `0223` on the existing tables. Back up first.
 
 - **Explicit chat references and form mentions** (owner direction, items
   28/28b; details drafted in proposed
