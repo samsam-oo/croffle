@@ -665,12 +665,8 @@ describe("the node on this computer", () => {
     ).toHaveTextContent("Needs macOS 14 or later");
     expect(commands()).toEqual([]);
 
-    const remote = settings.getByRole("group", { name: "Studio" });
-    await user.click(within(remote).getByRole("button", { expanded: false }));
-    await user.click(within(remote).getByRole("button", { name: "Details" }));
-    const details = await screen.findByRole("dialog", {
-      name: "Details · Studio",
-    });
+    await user.click(settings.getByRole("button", { name: /^Studio/u }));
+    const details = await screen.findByRole("heading", { name: "Studio" });
     expect(window.location.pathname).toBe("/settings/nodes/8");
     showFromMenu();
     await waitFor(() => {

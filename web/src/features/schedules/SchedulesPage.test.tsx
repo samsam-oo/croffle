@@ -341,7 +341,10 @@ describe("the list of schedules", () => {
     expect(
       await screen.findByText("That schedule ended or was deleted."),
     ).toBeVisible();
-    expect(window.location.pathname).toBe(PATH);
+    // The address follows in an effect after the sentence.
+    await waitFor(() => {
+      expect(window.location.pathname).toBe(PATH);
+    });
   });
 });
 
