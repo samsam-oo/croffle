@@ -204,6 +204,30 @@ async fn acp_questions_cap_sensitive_choices_and_auto_permissions() {
 }
 
 #[tokio::test]
+async fn acp_output_with_a_private_key_end_marker_is_withheld() {
+    let mut s = Setup::start_in(ApprovalMode::Auto).await;
+    let id = s.worker().await;
+    s.exchange("start", json!({})).await;
+    s.progress(json!([{
+        "kind":"output",
+        "text":"YQ==\n-----END PRIVATE KEY-----\n",
+        "size":30000,
+        "cut":true
+    }]))
+    .await;
+    let detail = s
+        .device_action("detail", json!({"id":id}))
+        .await
+        .expect("detail");
+    let body = s
+        .device_action("body", json!({"id":id,"step":detail["steps"][0]["id"]}))
+        .await
+        .expect("body");
+    assert_eq!(body["text"], croffle_engine::guard::WITHHELD);
+    s.harness.finish().await;
+}
+
+#[tokio::test]
 async fn acp_large_bodies_are_guarded_and_completion_read_consumes_only_the_final_wake() {
     let mut s = Setup::start_in(ApprovalMode::Auto).await;
     let id = s.worker().await;
