@@ -525,14 +525,16 @@ async fn session(
         .await
         .map_err(|_| Fault::Unavailable)??;
     outbox::record(pool, peer, Some(&features)).await?;
-    outbox::hurry(pool, peer).await?;
     if features.iter().any(|f| f == signals::FEATURE) {
         catch_up(state, peer, &mut socket).await?;
     }
     to.open.store(true, Ordering::Release);
+    // Stop pre-existing exchange claims before releasing held rows or
+    // fencing their leases. Later exchange claims see the open link.
+    let mut released = outbox::release(pool, peer).await?;
+    outbox::hurry(pool, peer).await?;
 
     let fetches = features.iter().any(|f| f == crate::people::files::FEATURE);
-    let mut released = false;
     let mut due = Some(Instant::now());
     let mut missed = 0;
     let mut ping = time::interval_at(Instant::now() + PING, PING);
@@ -550,7 +552,7 @@ async fn session(
                 }
                 let pass = state.drain().automatic();
                 let next = match &pass {
-                    Ok(_) => outbox::claim(pool, peer, &features).await?,
+                    Ok(_) => outbox::claim(pool, peer, outbox::Route::Link(&features)).await?,
                     Err(_) => None,
                 };
                 if let (Some(next), Ok(pass)) = (next, pass) {
@@ -917,6 +919,100 @@ async fn frames(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn link_handoff_keeps_held_deliveries_and_fences_stale_exchange_attempts() {
+        use croffle_engine_core::testing::Database;
+
+        let db = Database::create().await;
+        let peer = "two.example.com";
+        sqlx::query(
+            "UPDATE croffle.federation_settings SET enabled = true, pinned = true, domain = 'one.example.com'",
+        )
+        .execute(&db.pool)
+        .await
+        .expect("enable federation");
+        let body = serde_json::json!({"op":"missing","ticket":"held-delivery"});
+        let features = ["edits".to_owned()];
+        let mut tx = db.pool.begin().await.expect("queue transaction");
+        outbox::enqueue_needing(&mut tx, peer, "social", body.clone(), &["edits"])
+            .await
+            .expect("queue a feature-gated delivery");
+        tx.commit().await.expect("commit queue");
+        let links = Links::default();
+
+        // A lost link left an uncertain delivery. The fallback exchange
+        // holds its body and asks for the fate of its original number.
+        let initial = outbox::claim(&db.pool, peer, outbox::Route::Link(&features))
+            .await
+            .expect("claim on old link")
+            .expect("old delivery");
+        let initial: Value = serde_json::from_slice(&initial.bytes).expect("initial envelope");
+        let seq = initial["deliver"]["seq"].as_i64().expect("initial number");
+        outbox::hurry(&db.pool, peer)
+            .await
+            .expect("expire old lease");
+        let exchange = outbox::claim(&db.pool, peer, outbox::Route::Exchange(&links))
+            .await
+            .expect("claim over exchange")
+            .expect("probe of held number");
+
+        let (signals, _queue) = mpsc::channel(SIGNALS);
+        lock(&links.0.destinations).insert(
+            peer.to_owned(),
+            Arc::new(Destination {
+                wake: Notify::new(),
+                open: AtomicBool::new(true),
+                ending: AtomicBool::new(false),
+                signals,
+            }),
+        );
+        assert!(
+            !outbox::release(&db.pool, peer)
+                .await
+                .expect("handoff barrier")
+        );
+        outbox::hurry(&db.pool, peer)
+            .await
+            .expect("fence old attempt");
+        outbox::settle(&db.pool, peer, &exchange.lease, Outcome::Deferred(2.0))
+            .await
+            .expect("late exchange failure");
+
+        // The late failure cannot impose back-off, and fencing must not
+        // forget that the held number still needs a conclusive receipt.
+        let probe = outbox::claim(&db.pool, peer, outbox::Route::Link(&features))
+            .await
+            .expect("claim on new link")
+            .expect("probe without back-off");
+        let value: Value = serde_json::from_slice(&probe.bytes).expect("probe envelope");
+        assert_eq!(value["deliver"].get("body"), Some(&Value::Null));
+        assert_eq!(value["deliver"]["seq"].as_i64(), Some(seq));
+        outbox::settle(&db.pool, peer, &probe.lease, Outcome::Rejected)
+            .await
+            .expect("number was unused");
+        assert!(
+            outbox::release(&db.pool, peer)
+                .await
+                .expect("release held body")
+        );
+
+        // A flush selected before the link opened must not hold the body
+        // again after the link's once-only release.
+        assert!(
+            outbox::claim(&db.pool, peer, outbox::Route::Exchange(&links))
+                .await
+                .expect("stale exchange claim")
+                .is_none()
+        );
+        let delivery = outbox::claim(&db.pool, peer, outbox::Route::Link(&features))
+            .await
+            .expect("claim supported body")
+            .expect("held delivery survives handoff");
+        let value: Value = serde_json::from_slice(&delivery.bytes).expect("delivery envelope");
+        assert_eq!(value["deliver"]["body"], body);
+        db.drop().await;
+    }
 
     #[test]
     fn reconnecting_waits_one_second_to_one_minute() {

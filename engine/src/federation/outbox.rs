@@ -11,7 +11,7 @@ use serde_json::Value;
 use sqlx::PgConnection;
 use sqlx::types::Json;
 
-use super::{Delivery, Exchange, settings};
+use super::{Delivery, Exchange, link, settings};
 use crate::accounts::social;
 use crate::db::PgPool;
 use crate::{Fault, auth, people};
@@ -152,19 +152,38 @@ struct Head {
     tried: bool,
 }
 
+pub(super) enum Route<'a> {
+    Exchange(&'a link::Links),
+    Link(&'a [String]),
+}
+
 /// Never skip a busy or backed-off head to lease a later message. A new
 /// attempt changes both the nonce and the digest, fencing an old worker.
-/// `features` are those of the open link, none for the exchange.
 pub(super) async fn claim(
     pool: &PgPool,
     peer: &str,
-    features: &[String],
+    route: Route<'_>,
 ) -> Result<Option<Attempt>, Fault> {
     let mut tx = pool.begin().await?;
     let own = match settings::check(&mut tx, peer).await {
         Ok(own) => own,
         Err(Fault::Forbidden) => return Ok(None),
         Err(fault) => return Err(fault),
+    };
+    let features = match route {
+        Route::Exchange(links) => {
+            // Serialize the handoff with release before checking again: a
+            // flush selected before the link opened must not hold its rows.
+            sqlx::query("SELECT FROM croffle.federation_sent WHERE domain = $1 FOR KEY SHARE")
+                .bind(peer)
+                .execute(&mut *tx)
+                .await?;
+            if links.open(peer) {
+                return Ok(None);
+            }
+            &[][..]
+        }
+        Route::Link(features) => features,
     };
     let mut attempt = None;
     let mut stranded = Vec::new();
@@ -328,11 +347,12 @@ pub(super) async fn settle(
     Ok(())
 }
 
-/// A new link does not wait for the back-off, or for the lease of an attempt
-/// that died with the last link: its number keeps a second copy out.
+/// After the handoff barrier in release, a new link fences old attempts and
+/// skips their back-off. Keep uncertain held numbers eligible for a probe.
 pub(super) async fn hurry(pool: &PgPool, peer: &str) -> Result<(), Fault> {
     sqlx::query(
-        "UPDATE croffle.federation_outbox SET due = clock_timestamp() WHERE domain = $1 \
+        "UPDATE croffle.federation_outbox SET due = clock_timestamp(), proof = NULL, \
+         attempts = CASE WHEN proof IS NOT NULL THEN greatest(attempts, 1) ELSE attempts END WHERE domain = $1 \
          AND seq = (SELECT min(seq) FROM croffle.federation_outbox WHERE domain = $1 \
                     AND (NOT held OR proof IS NOT NULL OR attempts > 0))",
     )
