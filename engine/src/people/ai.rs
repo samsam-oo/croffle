@@ -8,6 +8,7 @@
 //! not a security boundary. Only the engine can make an offer, open a private
 //! request or publish a decision.
 
+use croffle_engine_core::text::chat_links;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::time::timeout;
@@ -700,10 +701,11 @@ pub(super) async fn delegate(
     author_bot: Option<i64>,
     target_bot: Option<i64>,
 ) -> Result<String, Fault> {
+    let shown_brief = chat_links::titles(brief);
     let work = Work::Delegate {
         target,
         target_bot,
-        private_brief: brief,
+        private_brief: &shown_brief,
     };
     let bot = local.acting(author_bot)?;
     let raw = timeout(AI_TIMEOUT, async {
@@ -717,7 +719,7 @@ pub(super) async fn delegate(
     .map_err(|_| Fault::Unavailable)?
     .map_err(|_| Fault::Unavailable)?;
     let question = wording(&raw)?;
-    if question.trim() == brief.trim() {
+    if question.trim() == brief.trim() || question.trim() == shown_brief.trim() {
         return Err(Fault::Forbidden);
     }
     Ok(question)

@@ -190,7 +190,8 @@ async fn friends_chat_mentions_keep_the_picked_title_without_private_context_or_
             .lines(&format!("review-{provider}-alpha"))
             .pop()
             .expect("friend's provider input");
-        assert!(input.contains(&text), "{input}");
+        assert!(input.contains("앞말#내가 고른 옛 제목 뒤말"), "{input}");
+        assert!(!input.contains(&format!("#[{source}:")), "{input}");
         assert!(!input.contains("owner-only-current-title"), "{input}");
         assert!(!input.contains(detail), "{input}");
         assert!(!input.contains("<croffle-chat-mentions>"), "{input}");

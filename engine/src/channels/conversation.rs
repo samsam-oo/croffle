@@ -60,6 +60,7 @@ use std::pin::pin;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::db::PgPool;
+use croffle_proto::MAX_CHAT_TEXT_BYTES;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use tokio::sync::mpsc;
@@ -79,6 +80,7 @@ use crate::ai::{ChannelPrompt, silence};
 use crate::chat::tree::{MAX_CHATS, MAX_TITLE_CHARS};
 use crate::config::ApprovalMode;
 use crate::http::AppState;
+use crate::text::chat_links;
 use crate::{Fault, guard, risk, settings};
 
 use context::Source;
@@ -617,7 +619,7 @@ async fn answer(
             "platform": c.config.provider,
             "platform_user_id": c.identity,
             "place": place,
-            "message": { "from": m.sender, "text": clean(&m.text, MAX_MESSAGE) },
+            "message": { "from": m.sender, "text": message_excerpt(&m.text, MAX_MESSAGE) },
         });
         if let Some(name) = &m.sender_name {
             data["message"]["name"] = clean(name, MAX_SENDER_NAME).into();
@@ -790,7 +792,7 @@ async fn handle(state: &AppState, source: &Source<'_>) -> Result<String, Fault> 
         ..
     } = *source;
     let mut data = json!({
-        "bot": turn.bot, "event": clean(&m.text, MAX_MESSAGE), "now": now(),
+        "bot": turn.bot, "event": message_excerpt(&m.text, MAX_MESSAGE), "now": now(),
     });
     memory::add(pool, c, m, rules, &mut data).await?;
     let guide = format!("{HOOK_GUIDE}{}", silence::GUIDE);
@@ -993,6 +995,16 @@ async fn open(
     .bind(session)
     .fetch_one(&mut **tx)
     .await?)
+}
+
+/// Model-facing text only: intake may already have limited the source.
+fn message_excerpt(text: &str, budget: usize) -> String {
+    let shown = if text.len() + 3 >= MAX_CHAT_TEXT_BYTES {
+        chat_links::prefix(text)
+    } else {
+        chat_links::titles(text)
+    };
+    clean(&shown, budget)
 }
 
 /// `text` in at most `limit` characters, an ellipsis marking a cut.

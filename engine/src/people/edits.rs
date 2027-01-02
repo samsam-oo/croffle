@@ -298,13 +298,14 @@ impl<'a> Latest<'a> {
     }
 
     /// The post `message` as a bot may read it; `None` for a deleted one and
-    /// for an entry that only changes another.
+    /// for an entry that only changes another. Only this derived view decodes
+    /// chat labels; the stored post, its edits and federation proofs stay exact.
     pub(super) fn show(&self, message: &Message) -> Option<Message> {
         if is_change(message) || self.deleted(message) {
             return None;
         }
         Some(Message {
-            text: self.text(message).to_owned(),
+            text: croffle_engine_core::text::chat_links::titles(self.text(message)).into_owned(),
             ..message.clone()
         })
     }
@@ -517,6 +518,32 @@ mod tests {
             of: Some(of.into()),
             ..entry("change", kind, text)
         }
+    }
+
+    #[test]
+    fn bot_views_decode_the_latest_label_once_without_changing_posts() {
+        let original = entry("original", "message", "Old #[42:old]");
+        let edited = "New #[42:%23%5B7:inner%5D] and #[9:%2540name] #[01:literal]";
+        let messages = [original, change(EDIT, "original", edited)];
+        let before = messages.clone();
+        let latest = Latest::of(&messages);
+        let shown = latest.show(&messages[0]).expect("visible edited post");
+        assert_eq!(shown.text, "New ##[7:inner] and #%40name #[01:literal]");
+        assert_eq!(latest.text(&messages[0]), edited);
+        assert!(latest.show(&messages[1]).is_none());
+        assert!(messages == before);
+
+        let deleted = [
+            messages[0].clone(),
+            messages[1].clone(),
+            change(DELETE, "original", ""),
+        ];
+        assert!(Latest::of(&deleted).show(&deleted[0]).is_none());
+
+        let literal = entry("literal", "message", "#[2:a\nb] #[3:%40] #[4:%40x]");
+        let shown = Latest::of(&[]).show(&literal).expect("literal text");
+        assert_eq!(shown.text, "#[2:a\nb] #@ #@x");
+        assert_eq!(literal.text, "#[2:a\nb] #[3:%40] #[4:%40x]");
     }
 
     fn reaction_room() -> Timeline {

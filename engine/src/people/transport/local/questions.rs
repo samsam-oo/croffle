@@ -5,7 +5,10 @@
 //! there can be several, as their own post. Or it goes to a room where both bots
 //! take part, as a post of the asking bot, which everyone there reads.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+
+use croffle_engine_core::text::chat_links;
 
 use sqlx::types::Json;
 use sqlx::{PgConnection, PgExecutor, Postgres, Transaction};
@@ -41,8 +44,15 @@ pub(crate) async fn private_chats<'e>(
     db: impl PgExecutor<'e>,
     me: &str,
 ) -> Result<Vec<Place>, Fault> {
-    Ok(sqlx::query_as(concat!(
+    #[derive(sqlx::FromRow)]
+    struct PrivatePlace {
+        #[sqlx(flatten)]
+        place: Place,
+        fallback: String,
+    }
+    let places: Vec<PrivatePlace> = sqlx::query_as(concat!(
         "SELECT r.id AS room, b.user_id AS friend, b.bot_id AS bot, \
+             r.timeline->>'title' AS fallback, \
              croffle.asked_title(croffle.room_document(r.timeline, r.past)) AS title, ",
         last!(),
         " AS last FROM croffle.local_members a \
@@ -56,7 +66,35 @@ pub(crate) async fn private_chats<'e>(
     ))
     .bind(me)
     .fetch_all(db)
-    .await?)
+    .await?;
+    Ok(places
+        .into_iter()
+        .map(|mut row| {
+            private_title(&mut row.place.title, row.fallback);
+            row.place
+        })
+        .collect())
+}
+
+/// asked_title already bounds the first-question source in SQL. Its fallback
+/// is the literal room title, also returned unchanged for a manually named room.
+fn private_title(title: &mut String, fallback: String) {
+    if *title == fallback {
+        return;
+    }
+    // The SQL title is trimmed after cutting 80 characters of collapsed text.
+    let shown = if title.chars().nth(78).is_some() {
+        chat_links::prefix(title)
+    } else {
+        chat_links::titles(title)
+    };
+    match shown {
+        Cow::Borrowed(text) => title.truncate(text.trim_end().len()),
+        Cow::Owned(text) => *title = text,
+    }
+    if title.is_empty() {
+        *title = fallback;
+    }
 }
 
 /// The open rooms where the bot `own` of `me` takes part, once for each bot of
@@ -263,4 +301,30 @@ pub(in crate::people) async fn posted<'e>(
     .bind(id)
     .fetch_one(db)
     .await?)
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::private_title;
+
+    #[test]
+    fn clipped_private_titles_fall_back_but_manual_titles_stay_literal() {
+        for (source, fallback, expected) in [
+            ("#[42:unfinished", "Guide", "#[42:unfinished"),
+            ("C#", "Guide", "C#"),
+            ("#[42:%23%5B9:inner%5D]", "Guide", "##[9:inner]"),
+            ("#[42:manual]", "#[42:manual]", "#[42:manual]"),
+            ("#[01:literal]", "Guide", "#[01:literal]"),
+            ("#[42:a\nb]", "Guide", "#[42:a\nb]"),
+        ] {
+            let mut title = source.to_owned();
+            private_title(&mut title, fallback.to_owned());
+            assert_eq!(title, expected, "{source}");
+        }
+        for (start, expected) in [("", "Guide"), ("Bring ", "Bring")] {
+            let mut title = format!("{start}#[42:{}", "긴".repeat(75 - start.len()));
+            private_title(&mut title, "Guide".to_owned());
+            assert_eq!(title, expected);
+        }
+    }
 }

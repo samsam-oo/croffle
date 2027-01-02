@@ -28,6 +28,8 @@
 //! answer whose folder is unusable. Neither the message, the title nor a
 //! folder's name is logged.
 
+use std::borrow::Cow;
+
 use serde_json::{Deserializer, Value, json};
 
 use super::tree::organize::{
@@ -35,8 +37,8 @@ use super::tree::organize::{
     existing_folder_rule, profile, unfenced,
 };
 use super::{Chat, auto_organize, tree};
-use crate::Fault;
 use crate::auth::lock_devices;
+use crate::{Fault, text::chat_links};
 
 /// Most bytes of the opening message the helper model reads.
 const MAX_OPENING: usize = 4000;
@@ -96,7 +98,7 @@ impl Chat {
         if opening.is_empty() {
             return;
         }
-        let opening = excerpt(opening).to_owned();
+        let opening = excerpt(opening).into_owned();
         let chat = self.clone();
         tokio::spawn(async move {
             match chat.name(device, session, user, &opening).await {
@@ -192,8 +194,14 @@ fn prompt(folders: &str, matches: &str, profiles: &[String], opening: &str) -> S
 }
 
 /// The start of the opening message that the helper reads.
-fn excerpt(opening: &str) -> &str {
-    &opening[..opening.floor_char_boundary(MAX_OPENING)]
+fn excerpt(opening: &str) -> Cow<'_, str> {
+    match chat_links::titles(opening) {
+        Cow::Borrowed(text) => Cow::Borrowed(&text[..text.floor_char_boundary(MAX_OPENING)]),
+        Cow::Owned(mut text) => {
+            text.truncate(text.floor_char_boundary(MAX_OPENING));
+            Cow::Owned(text)
+        }
+    }
 }
 
 /// The title and optional filing selection from the first JSON object, or
@@ -354,6 +362,18 @@ mod tests {
         let opening = "가".repeat(MAX_OPENING);
         let kept = excerpt(&opening);
         assert!(kept.len() <= MAX_OPENING && kept.len() > MAX_OPENING - 4);
+    }
+
+    #[test]
+    fn opening_links_decode_once_before_the_helpers_byte_cut() {
+        let opening = format!("{}#[42:제목%40봇] 끝", "x".repeat(MAX_OPENING - 4));
+        assert_eq!(
+            excerpt(&opening),
+            format!("{}#제", "x".repeat(MAX_OPENING - 4))
+        );
+        assert_eq!(excerpt("#[1:%23%5B2:literal%5D]"), "##[2:literal]");
+        assert_eq!(excerpt("#[42:unfinished"), "#[42:unfinished");
+        assert_eq!(excerpt("#[42:a\nb]"), "#[42:a\nb]");
     }
 
     #[test]

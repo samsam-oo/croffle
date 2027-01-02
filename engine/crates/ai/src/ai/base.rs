@@ -702,28 +702,28 @@ impl Ai {
 
     /// Answers a channel prompt with the bot's selected provider,
     /// without resuming or saving a provider session or injecting app
-    /// context but the notes of that conversation. `approvals` is the mode of
-    /// a bot without a stored policy.
+    /// context but the notes of that conversation. Uses only `stream.tx`,
+    /// `stream.images` and `stream.approvals`: no steering or app context.
+    /// Every attempt receives the images with the prompt.
     pub async fn run_channel(
         &self,
         pool: &PgPool,
         bot: i64,
         session: i64,
         prompt: ChannelPrompt<'_>,
-        approvals: ApprovalMode,
-        tx: mpsc::Sender<Piece>,
+        stream: steer::Stream,
     ) -> Result<(), Fault> {
         if prompt.system.len() + prompt.user.len() > MAX_PROMPT {
             return Err(Fault::Invalid);
         }
         let notes = context::notes(pool, session).await?;
         let stream = steer::Stream {
-            tx,
+            tx: stream.tx,
             inbox: None,
-            images: Arc::default(),
+            images: stream.images,
             files: Arc::default(),
             reply: Arc::default(),
-            approvals,
+            approvals: stream.approvals,
             kind: Kind::Channel,
             turn: None,
             compactions: None,
@@ -783,8 +783,7 @@ impl Ai {
                     system: "",
                     user: prompt,
                 },
-                stream.approvals,
-                stream.tx,
+                stream,
             )
             .await?;
             return Ok(None);

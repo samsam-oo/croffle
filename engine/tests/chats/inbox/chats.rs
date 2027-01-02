@@ -193,6 +193,91 @@ async fn the_outcome_of_an_earlier_call_does_not_split_a_reply() {
 }
 
 #[tokio::test]
+async fn inbox_renders_chat_links_once_without_rewriting_messages_or_approval_actions() {
+    let h = Harness::start().await;
+    let d = Device::owner(&h).await;
+    let (session, bot) = create_chat(&d, "Scout").await;
+    sqlx::query("UPDATE croffle.sessions SET title = $2 WHERE id = $1")
+        .bind(session)
+        .bind(croffle_engine_records::chat::tree::NEW_CHAT)
+        .execute(&h.pool)
+        .await
+        .expect("use the first message title");
+    let raw_title = format!("#[42:%23%5B7:Nested%5D] #[8:{}] tail", "%40".repeat(40));
+    let chat = format!("##[7:Nested] #{} tail", "@".repeat(40));
+    let first = event(&h, &d, session, bot, "user", &raw_title).await;
+    let start = event(&h, &d, session, bot, "ai_started", "").await;
+    running(&h, session, start).await;
+    event(&h, &d, session, bot, "assistant_part", "**#[42:%23%5B7:").await;
+    event(
+        &h,
+        &d,
+        session,
+        bot,
+        "assistant",
+        "Nested%5D]** #[8:%25%5B%5D%40%23]",
+    )
+    .await;
+    let id = "c".repeat(32);
+    ask(&h, &d, (session, bot), start, &id).await;
+    let question = format!("{}#[42:제목]", "가".repeat(118));
+    let prompt = json!({"questions":[{"title":question}]});
+    sqlx::query("UPDATE croffle.asking SET prompt = $2 WHERE request_id = $1")
+        .bind(&id)
+        .bind(prompt.to_string())
+        .execute(&h.pool)
+        .await
+        .expect("question with a link at the preview limit");
+    let action = "/run echo #[42:%2523]";
+    approval(&h, &d, (session, bot), None, action).await;
+
+    let feed = d.get(INBOX).await;
+    assert_eq!(entry(&feed, "reply")["body"], "##[7:Nested] #%[]@#");
+    assert_eq!(
+        entry(&feed, "question")["body"],
+        format!("{}#제", "가".repeat(118))
+    );
+    assert_eq!(entry(&feed, "question")["target"], id);
+    assert_eq!(entry(&feed, "approval")["action"], action);
+    for kind in ["reply", "question", "approval"] {
+        assert_eq!(entry(&feed, kind)["chat"], chat);
+        assert_eq!(entry(&feed, kind)["title"], format!("{chat} · Scout"));
+    }
+    let stored: String = sqlx::query_scalar("SELECT text FROM croffle.events WHERE cursor = $1")
+        .bind(first)
+        .fetch_one(&h.pool)
+        .await
+        .expect("stored first message");
+    assert_eq!(stored, raw_title);
+    let stored_prompt: String =
+        sqlx::query_scalar("SELECT prompt FROM croffle.asking WHERE request_id = $1")
+            .bind(&id)
+            .fetch_one(&h.pool)
+            .await
+            .expect("stored prompt");
+    assert_eq!(
+        serde_json::from_str::<Value>(&stored_prompt).expect("prompt"),
+        prompt
+    );
+    let explicit = "#[42:%2523]";
+    sqlx::query("UPDATE croffle.sessions SET title = $2 WHERE id = $1")
+        .bind(session)
+        .bind(explicit)
+        .execute(&h.pool)
+        .await
+        .expect("an explicit title stays literal");
+    let renamed = d.get(INBOX).await;
+    for kind in ["reply", "question", "approval"] {
+        assert_eq!(entry(&renamed, kind)["chat"], explicit);
+        assert_eq!(
+            entry(&renamed, kind)["title"],
+            format!("{explicit} · Scout")
+        );
+    }
+    h.finish().await;
+}
+
+#[tokio::test]
 async fn a_question_is_addressable_until_answered_and_a_stop_invalidates_the_poll() {
     let h = Harness::start().await;
     let d = Device::owner(&h).await;

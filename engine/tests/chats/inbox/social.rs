@@ -78,6 +78,41 @@ fn post(n: u32, author: &str, kind: &str, parent: Option<u32>, text: &str) -> Va
 }
 
 #[tokio::test]
+async fn room_inbox_previews_use_only_the_saved_chat_link_labels() {
+    let (harness, _home) = start().await;
+    let owner = Device::owner(&harness).await;
+    let me = &owner.user;
+    let peer = "a".repeat(32);
+    let room = "d".repeat(32);
+    let raw = "@OWNER **#[9223372036854775807:%23%5B7:Nested%5D]** #[8:%2523]";
+    let timeline = json!({
+        "id":room, "title":"#[42:%23%5B7:Room%5D]", "host":me, "status":"active",
+        "members":[{"id":me,"name":"Owner"},{"id":peer,"name":"Sam"}],
+        "messages":[post(1, &peer, "message", None, raw)]
+    });
+    sqlx::query("INSERT INTO croffle.people_rooms (id, me, timeline) VALUES ($1, $2, $3)")
+        .bind(&room)
+        .bind(me)
+        .bind(&timeline)
+        .execute(&harness.pool)
+        .await
+        .expect("room with a saved mention");
+    let item = only(&owner.read(INBOX).await);
+    assert_eq!(item["kind"], "mention");
+    assert_eq!(item["body"], "@OWNER ##[7:Nested] #%23");
+    assert_eq!(item["chat"], "#[42:%23%5B7:Room%5D]");
+    assert_eq!(item["title"], "#[42:%23%5B7:Room%5D] · Sam");
+    let stored: Value =
+        sqlx::query_scalar("SELECT timeline FROM croffle.people_rooms WHERE id = $1")
+            .bind(&room)
+            .fetch_one(&harness.pool)
+            .await
+            .expect("stored room");
+    assert_eq!(stored, timeline);
+    finish(harness).await;
+}
+
+#[tokio::test]
 async fn group_activity_requires_a_mention_a_personal_reply_or_the_right_consent() {
     let (harness, _home) = start().await;
     let owner = Device::owner(&harness).await;

@@ -261,6 +261,10 @@ and shows them is in [0444](adr/0444-choose-chats-with-a-number-sign.md).
   once and reject all other escapes or unescaped reserved characters.
   The raw closing `]` terminates the token. `#42`, headings, issue references
   and bot `@#42` are not this syntax; `@` inside a valid token never routes.
+  Engine-generated display text uses `#선택한 제목` from the selected label,
+  decoding its escapes once without a title lookup; cut previews do not expose
+  a partial valid token. Stored messages keep the original token. This display
+  projection adds no message or RPC field.
 - **Picker:** reuse `ChatTreeGet.chats` after `RpcSubscribe` with `rooms:true`
   (friend/group logs otherwise are absent). Exclude self, hidden, archived
   including archived ancestors, channel-only and connected-app chats; include

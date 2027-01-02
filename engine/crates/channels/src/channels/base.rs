@@ -54,6 +54,7 @@ use tokio::sync::Notify;
 use crate::Fault;
 use crate::auth::{Auth, Kind};
 use crate::settings::{self, Rooms};
+use crate::text::chat_links;
 use crate::{guard, risk};
 
 /// Sponsoring device of every enabled channel; overrides the saved one.
@@ -407,8 +408,15 @@ impl Channels {
             .rev()
             .map(|(id, text, at)| {
                 let body = text.split_once('\n').map_or("", |(_, body)| body);
-                let text = fit(body, MAX_RECENT_TEXT_BYTES);
-                serde_json::json!({ "id": id, "text": text, "cut": text.len() < body.len(), "created_at_ms": at })
+                let source_cut = text.len() + 3 >= MAX_CHAT_TEXT_BYTES;
+                let shown = if source_cut {
+                    chat_links::prefix(body)
+                } else {
+                    chat_links::titles(body)
+                };
+                let text = fit(&shown, MAX_RECENT_TEXT_BYTES);
+                let cut = source_cut || text.len() < shown.len();
+                serde_json::json!({ "id": id, "text": text, "cut": cut, "created_at_ms": at })
             })
             .collect();
         let answer = serde_json::json!({ "platform": platform, "messages": messages });

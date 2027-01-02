@@ -925,6 +925,81 @@ fn live_alert(response: RawResponse) -> Value {
 }
 
 #[tokio::test]
+async fn chat_link_titles_are_rendered_once_in_push_and_live_previews() {
+    isolated(
+        "chat_link_titles_are_rendered_once_in_push_and_live_previews",
+        async {
+            let mut fx = Fixture::short_grace().await;
+            let phone = fx.phone(&token('a')).await;
+            let binding = fx.binding(&phone).await;
+            sqlx::query("UPDATE croffle.sessions SET title = $2 WHERE id = $1")
+                .bind(fx.session)
+                .bind(croffle_engine_records::chat::tree::NEW_CHAT)
+                .execute(&fx.pool)
+                .await
+                .expect("use the first message title");
+            let raw_title = format!("#[42:%23%5B7:Nested%5D] #[8:{}] tail", "%40".repeat(40));
+            let chat = format!("##[7:Nested] #{} tail", "@".repeat(40));
+            fx.watch().await;
+            let first = fx.event("user", &raw_title).await;
+            fx.event("ai_started", "").await;
+            fx.event("assistant_part", "**#[42:%23%5B7:").await;
+            let raw_reply = "Nested%5D]** #[8:%25%5B%5D%40%23]";
+            let cursor = fx.event("assistant", raw_reply).await;
+            let expected = json!({
+                "kind":"reply_finished", "session_id":fx.session.to_string(), "binding":binding,
+                "title":format!("{chat} · Atlas"), "body":"##[7:Nested] #%[]@#"
+            });
+            assert_eq!(fx.call().await.decrypt(&PREVIEW_KEY), expected);
+            assert_eq!(live_alert(fx.preview(&phone, cursor).await), expected);
+
+            let mut prompt = card("text", "#[42:%23%5B7:Nested%5D]");
+            prompt["title"] = json!("#[8:%2523]");
+            let asked = fx.ask_with('1', "pending", 15, &prompt).await;
+            let expected = json!({
+                "kind":"answer_needed", "session_id":fx.session.to_string(), "binding":binding,
+                "title":format!("{chat} · Atlas · Answer needed"),
+                "body":"#%23 · ##[7:Nested]",
+                "question":{"request_id":question_id('1'), "mode":"text"}
+            });
+            assert_eq!(fx.call().await.decrypt(&PREVIEW_KEY), expected);
+            assert_eq!(live_alert(fx.preview(&phone, asked).await), expected);
+            let stored: Vec<String> = sqlx::query_scalar(
+                "SELECT text FROM croffle.events WHERE cursor = ANY($1) ORDER BY cursor",
+            )
+            .bind(vec![first, cursor])
+            .fetch_all(&fx.pool)
+            .await
+            .expect("stored messages");
+            assert_eq!(stored, vec![raw_title, raw_reply.to_owned()]);
+            let stored_prompt: String =
+                sqlx::query_scalar("SELECT prompt FROM croffle.asking WHERE request_id = $1")
+                    .bind(question_id('1'))
+                    .fetch_one(&fx.pool)
+                    .await
+                    .expect("stored question");
+            assert_eq!(
+                serde_json::from_str::<Value>(&stored_prompt).expect("prompt"),
+                prompt
+            );
+            let explicit = "#[42:%2523]";
+            sqlx::query("UPDATE croffle.sessions SET title = $2 WHERE id = $1")
+                .bind(fx.session)
+                .bind(explicit)
+                .execute(&fx.pool)
+                .await
+                .expect("an explicit title stays literal");
+            assert_eq!(
+                live_alert(fx.preview(&phone, cursor).await)["title"],
+                format!("{explicit} · Atlas")
+            );
+            fx.finish().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn live_previews_follow_the_pairing_without_a_push_registration() {
     isolated("live_previews_follow_the_pairing_without_a_push_registration", async {
         let db = TestDb::create().await;

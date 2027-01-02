@@ -58,6 +58,17 @@ fn unicode_and_escaped_labels_have_decoded_limits_and_first_distinct_ids_win() {
 }
 
 #[test]
+fn display_projection_does_not_change_source_ids_or_bot_addressing() {
+    let roster = room::Roster::new(1, &[1, 2], [(1, "Atlas"), (2, "Sage")]);
+    let text = "앞#[42:%40all %23%5B7:other%5D] @Sage 뒤";
+    assert_eq!(chat_links::titles(text), "앞#@all #[7:other] @Sage 뒤");
+    assert_eq!(ids(text), [42]);
+    let (bots, prose) = roster.user_addressed(text).expect("addressed user text");
+    assert_eq!(bots, [2]);
+    assert_eq!(prose, text);
+}
+
+#[test]
 fn escaped_excerpt_budgets_include_metadata_and_do_not_split_unicode() {
     let row = Row {
         title: "<한".repeat(80),

@@ -127,6 +127,8 @@
 //! renamed. Until then the chat shows the start of its first message as
 //! above.
 
+use std::borrow::Cow;
+
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -140,7 +142,7 @@ use crate::events::posts;
 use crate::http;
 use crate::mcp::oauth;
 use crate::services::Services;
-use crate::text::invisible;
+use crate::text::{chat_links, invisible};
 use crate::{Fault, api, events, guard};
 
 pub mod latest;
@@ -173,15 +175,25 @@ pub use crate::activity;
 /// The SQL expression of a chat's displayed title, the session being
 /// aliased `s`: its own, or for one titled `$1` ([`NEW_CHAT`]) the first
 /// `$2` characters of its first `user` message with text, if any, on one
-/// line. An import at the start keeps its explicit title even when a user
-/// later continues the chat. Reads that message by `events_session_cursor`.
+/// line. A possible chat link instead returns a longer bounded raw sample:
+/// consumers call [`display_title`] once for a derived title, never for a
+/// saved title. SQL never decodes links. The raw bound is
+/// `120 * 13 + chat_links::MAX_TOKEN_CHARS + 1` characters.
+/// An import at the start keeps its explicit title even when a user later
+/// continues the chat. Reads that message by `events_session_cursor`.
 #[macro_export]
 macro_rules! displayed_title {
     () => {
         "CASE WHEN s.title = $1 THEN coalesce(( \
-            SELECT CASE WHEN e.kind = 'user' THEN nullif(btrim(left(btrim(regexp_replace( \
-                e.text, '[[:space:][:cntrl:]]+', ' ', 'g')), $2)), '') END \
+            SELECT CASE WHEN e.kind = 'user' THEN nullif(CASE \
+                WHEN strpos(left(line.text, $2), '#[') > 0 THEN \
+                    left(raw.text, 1944) \
+                ELSE btrim(left(line.text, $2)) END, '') END \
             FROM croffle.events e \
+            CROSS JOIN LATERAL (SELECT btrim(regexp_replace( \
+                e.text, '[[:space:][:cntrl:]]+', ' ', 'g')) AS text) line \
+            CROSS JOIN LATERAL (SELECT regexp_replace( \
+                e.text, '^[[:space:][:cntrl:]]+', '') AS text) raw \
             WHERE e.session_id = s.id AND ((e.kind = 'user' AND e.text <> '') \
                 OR e.kind IN ('import_user', 'import_assistant')) \
             ORDER BY e.cursor LIMIT 1 \
@@ -195,6 +207,25 @@ pub use crate::displayed_title;
 pub const NEW_CHAT: &str = "New chat";
 /// Longest chat or folder title, in characters.
 pub const MAX_TITLE_CHARS: usize = 80;
+
+/// Finishes a derived first-message [`displayed_title!`] sample once.
+/// Callers keep saved/imported titles literal. Ordinary SQL titles without
+/// possible links retain the caller's existing character limit.
+/// A canonical 19-digit ID and one escaped label character use at most
+/// 13 raw characters per displayed character. The SQL sample covers even
+/// callers requesting 120 characters, plus a token and a clipping sentinel.
+pub fn display_title(title: &str) -> Cow<'_, str> {
+    if !title.contains("#[") && title.chars().take(121).count() <= 120 {
+        return Cow::Borrowed(title);
+    }
+    const READ_CHARS: usize = 120 * 13 + chat_links::MAX_TOKEN_CHARS;
+    let shown = if let Some((end, _)) = title.char_indices().nth(READ_CHARS) {
+        chat_links::prefix(&title[..end])
+    } else {
+        chat_links::titles(title)
+    };
+    Cow::Owned(latest::one_line(&shown, MAX_TITLE_CHARS))
+}
 /// Fewest bots in a group chat.
 pub const MIN_MEMBERS: usize = 2;
 /// Most bots in a group chat.
@@ -216,7 +247,7 @@ const TREE_LOCK: i64 = i64::from_be_bytes(*b"crofltre");
 const CHATS: &str = concat!(
     "SELECT s.id, s.bot_id, s.members, ",
     displayed_title!(),
-    " AS title, s.folder_id, s.pinned, s.archived, s.hidden, ",
+    " AS title, s.title = $1 AS derived_title, s.folder_id, s.pinned, s.archived, s.hidden, ",
     activity!(),
     " AS activity, s.connected_app OR EXISTS ( \
             SELECT 1 FROM croffle.connect_grants g WHERE g.session_id = s.id) AS connected, \
@@ -319,6 +350,9 @@ struct Chat {
     bot_id: i64,
     members: Vec<i64>,
     title: String,
+    #[sqlx(default)]
+    #[serde(skip)]
+    derived_title: bool,
     folder_id: Option<i64>,
     pinned: bool,
     archived: bool,
@@ -523,6 +557,11 @@ pub async fn load(state: &Services, friends: bool) -> Result<impl Serialize, Fau
         .bind(MAX_TITLE_CHARS as i32)
         .fetch_all(&mut *tx)
         .await?;
+    for chat in &mut chats {
+        if chat.derived_title {
+            chat.title = display_title(&chat.title).into_owned();
+        }
+    }
     if friends {
         chats.extend(
             sqlx::query_as::<_, Chat>(FRIENDS)
@@ -1223,6 +1262,24 @@ async fn check_folder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_message_samples_decode_before_the_title_cut() {
+        let raw = format!("{}#[42:선택%40봇%23제목] 끝", "가".repeat(76));
+        assert_eq!(display_title(&raw), format!("{}#선택@", "가".repeat(76)));
+        assert_eq!(display_title("#[1:%23%5B2:literal%5D]"), "##[2:literal]");
+        assert_eq!(display_title("#[42:unfinished"), "#[42:unfinished");
+        let clipped = format!("{} #[42:unfinished", "가".repeat(1935));
+        assert_eq!(display_title(&clipped), "가".repeat(MAX_TITLE_CHARS));
+        assert_eq!(display_title("#[01:invalid]"), "#[01:invalid]");
+        // A control invalidates a token before the ordinary one-line pass.
+        assert_eq!(display_title("#[42:a\nb]"), "#[42:a b]");
+        // A bounded raw sample can end before the link, after a long run
+        // of whitespace. It still needs the normal title cap/normalization.
+        assert_eq!(display_title(&format!("앞{}", " ".repeat(1943))), "앞");
+        let ordinary = "가".repeat(120);
+        assert!(matches!(display_title(&ordinary), Cow::Borrowed(shown) if shown == ordinary));
+    }
 
     #[test]
     fn a_connected_chat_always_gets_a_valid_marked_title() {

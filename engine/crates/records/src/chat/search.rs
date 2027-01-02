@@ -40,6 +40,7 @@ use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
+use croffle_engine_core::text::chat_links;
 use serde::{Deserialize, Serialize};
 use sqlx::AssertSqlSafe;
 use tokio::sync::Semaphore;
@@ -197,14 +198,16 @@ fn lookup(patterns: usize) -> String {
 }
 
 /// The events `$3` as results, newest first, with `$6` characters of text
-/// from `$4` before the first match. An edit is named by its post. An imported
+/// from `$4` before the first match, plus at most `$7` characters of left
+/// context to recover a token crossing that start. An edit is named by its post. An imported
 /// message is named by its last event and shown once, for its newest event with every word, wherever a
 /// page ends.
 const SHOW: &str = concat!(
     scope!(),
     "SELECT e.cursor AS event, m.cursor, e.session_id, m.bot_id, e.author, e.author_bot, \
          e.kind IN ('user', 'import_user', 'import_user_part') AS by_user, m.created_at_ms, \
-         x.start > 1 AS cut, substr(e.text, x.start, $6) AS text, \
+         x.start > $7 + 1 AS cut, least(x.start - 1, $7) AS lead, \
+         substr(e.text, greatest(x.start - $7, 1), $6 + least(x.start - 1, $7)) AS text, \
          char_length(e.text) >= x.start + $6 AS more \
      FROM croffle.chat_events e JOIN shown s ON s.id = e.session_id \
      CROSS JOIN LATERAL ( \
@@ -301,6 +304,7 @@ struct Found {
     by_user: bool,
     created_at_ms: i64,
     cut: bool,
+    lead: i32,
     text: String,
     more: bool,
 }
@@ -333,14 +337,35 @@ impl From<Found> for Hit {
             author_bot: found.author.is_some().then_some(found.author_bot),
             author: found.author,
             created_at_ms: found.created_at_ms,
-            snippet: snippet(&found.text, found.cut, found.more),
+            snippet: window(&found.text, found.lead, found.cut, found.more),
         }
     }
 }
 
-/// `text` on one line, at most [`SNIPPET_CHARS`] characters of it, with `…`
-/// where text was left out: before it when `cut`, after it when `more`.
+/// A SQL window with `lead` characters of extra left context. Move its start
+/// back to a complete token when the ordinary snippet would start inside one.
+pub(super) fn window(text: &str, lead: i32, cut: bool, more: bool) -> String {
+    let mut start = text
+        .char_indices()
+        .nth(lead as usize)
+        .map_or(text.len(), |(at, _)| at);
+    if let Some((token, _)) =
+        chat_links::tokens(text).find(|(token, _)| token.start < start && start < token.end)
+    {
+        start = token.start;
+    }
+    snippet(&text[start..], cut || start > 0, more)
+}
+
+/// Raw `text` on one line, at most [`SNIPPET_CHARS`] displayed characters of
+/// it, with `…` where text was left out: before it when `cut`, after it when
+/// `more`. Decode before cutting, once even for encoded token-shaped labels.
 pub fn snippet(text: &str, cut: bool, more: bool) -> String {
+    let text = if more {
+        chat_links::prefix(text)
+    } else {
+        chat_links::titles(text)
+    };
     let mut line = String::new();
     if cut {
         line.push('…');
@@ -533,6 +558,7 @@ async fn show(
             .bind(SNIPPET_LEAD as i32)
             .bind(query.friends)
             .bind(SNIPPET_WINDOW)
+            .bind(chat_links::MAX_TOKEN_CHARS as i32)
             .persistent(false)
             .fetch_all(&mut **tx)
             .await?;

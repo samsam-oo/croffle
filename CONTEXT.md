@@ -67,6 +67,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   one as a link (proposed
   [0444](docs/adr/0444-choose-chats-with-a-number-sign.md)). No migration or
   real-model verification here. See [exact grammar and picker RPC](docs/rpc.md#explicit-chat-mentions),
+
+  excerpt/title persistence in answer summaries. Engine-generated previews
+  show `#제목` from the once-decoded selected label, without a title lookup or
+  new field; stored messages retain the original token. No picker/UI, migration
+  or real-model verification here. See [exact grammar and picker RPC](docs/rpc.md#explicit-chat-mentions),
   [model contract](docs/documents.md#explicit-chat-references) and
   [disclosure limits](docs/security.md#explicit-chat-mentions).
 

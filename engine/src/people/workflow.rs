@@ -500,7 +500,10 @@ pub(super) async fn pending(state: &AppState, rooms: &[Local]) -> Result<Vec<Pen
             files: super::files::of_question(&local.room.messages, &question).to_vec(),
             room: row.room,
             request: row.confirmation,
-            question: Latest::of(&local.room.messages).text(&question).to_owned(),
+            question: croffle_engine_core::text::chat_links::titles(
+                Latest::of(&local.room.messages).text(&question),
+            )
+            .into_owned(),
             requester: question.author,
             via_bot: question.via_bot,
             author_bot: question.author_bot,
