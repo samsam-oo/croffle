@@ -31,7 +31,19 @@ async function atRoot(page, root) {
   );
 }
 
-/** Real Chromium touch input, not synthetic DOM events. */
+/** Waits until the pane `selector` has slid in. */
+async function atRest(page, selector) {
+  await page.waitForFunction((wanted) => {
+    const pane = globalThis.document.querySelector(wanted);
+    return pane !== null && Math.abs(pane.getBoundingClientRect().left) < 1;
+  }, selector);
+}
+
+/**
+ * Real Chromium touch input, not synthetic DOM events. The finger moves on in
+ * its own time: one that waited for a busy page to answer each event would
+ * rest on it, which is a long press and no swipe.
+ */
 async function swipe(page, surface, moving) {
   await surface.waitFor({ state: "visible" });
   const box = await surface.boundingBox();
@@ -46,11 +58,12 @@ async function swipe(page, surface, moving) {
   const send = (type, touchPoints) =>
     cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
   try {
-    await send("touchStart", [{ x: 5, y }]);
+    const sent = [send("touchStart", [{ x: 5, y }])];
     for (let step = 1; step <= 8; step += 1) {
-      await send("touchMove", [{ x: 5 + ((width - 25) * step) / 8, y }]);
       await sleep(20);
+      sent.push(send("touchMove", [{ x: 5 + ((width - 25) * step) / 8, y }]));
     }
+    await Promise.all(sent);
     await moving();
   } finally {
     await send("touchEnd", []);
@@ -137,12 +150,7 @@ export async function checkTabBackSwipes(page, { log = () => undefined } = {}) {
       .click();
     await atRoot(page, false);
     const detail = settings.locator('[data-slot="settings-detail"]');
-    await page.waitForFunction(() => {
-      const pane = globalThis.document.querySelector(
-        '[data-slot="settings-detail"]',
-      );
-      return pane !== null && Math.abs(pane.getBoundingClientRect().left) < 1;
-    });
+    await atRest(page, '[data-slot="settings-detail"]');
     await swipe(page, detail, async () => {
       check(
         (await detail.getAttribute("data-edge-back")) !== null,
@@ -162,6 +170,39 @@ export async function checkTabBackSwipes(page, { log = () => undefined } = {}) {
       .click();
     await atRoot(page, true);
 
+    // A page opened from a page of Settings goes back to that one first.
+    await settings
+      .getByRole("button", { name: "Integrations", exact: true })
+      .click();
+    await atRest(page, '[data-slot="settings-detail"]');
+    const add = settings.getByRole("button", {
+      name: "Add server",
+      exact: true,
+    });
+    await add.click();
+    await atRest(page, '[data-slot="settings-detail-page"]');
+    const over = settings.locator('[data-slot="settings-detail-page"]');
+    await swipe(page, over, async () => {
+      check(
+        (await over.getAttribute("data-edge-back")) !== null &&
+          (await detail.getAttribute("data-edge-back")) === null,
+        "a page over a Settings page does not follow a back swipe alone",
+      );
+    });
+    await over.waitFor({ state: "detached" });
+    await add.waitFor();
+    check(
+      new URL(page.url()).pathname === "/settings/integrations",
+      "a back swipe did not return to the page below",
+    );
+    await swipe(page, detail, async () => {
+      check(
+        (await detail.getAttribute("data-edge-back")) !== null,
+        "a Settings page under another no longer follows a back swipe",
+      );
+    });
+    await atRoot(page, true);
+
     await tab(page, "Chats").click();
     const list = page.getByRole("navigation", { name: "Chats", exact: true });
     const selected = list.locator(
@@ -178,10 +219,7 @@ export async function checkTabBackSwipes(page, { log = () => undefined } = {}) {
     const chatPath = new URL(page.url()).pathname;
     check(/^\/chats\/\d+$/u.test(chatPath), "a saved chat did not open");
     const chat = page.getByRole("main");
-    await page.waitForFunction(() => {
-      const pane = globalThis.document.querySelector("main");
-      return pane !== null && Math.abs(pane.getBoundingClientRect().left) < 1;
-    });
+    await atRest(page, "main");
     await swipe(page, chat, async () => {
       check(
         (await chat.getAttribute("data-edge-back")) !== null,
@@ -194,7 +232,9 @@ export async function checkTabBackSwipes(page, { log = () => undefined } = {}) {
       .getByRole("button", { name: "Back to chats", exact: true })
       .click();
     await atRoot(page, true);
-    log("iOS chat and Settings details keep their swipe and explicit Back");
+    log(
+      "iOS chats, Settings details and the pages over them keep their swipe and explicit Back",
+    );
   } finally {
     await page.evaluate(({ ios, android }) => {
       const root = globalThis.document.documentElement;
