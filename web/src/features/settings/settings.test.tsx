@@ -908,7 +908,7 @@ describe("server membership", () => {
     expect(
       within(dialog).getByText("No settings match “invite member”."),
     ).toBeVisible();
-    for (const query of ["join room", "federation"]) {
+    for (const query of ["invitation", "초대", "join room", "federation"]) {
       await searchFor(user, dialog, query);
       expect(
         within(dialog).getByText(`No settings match “${query}”.`),

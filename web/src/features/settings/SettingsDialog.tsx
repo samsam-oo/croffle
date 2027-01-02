@@ -422,7 +422,7 @@ const PAGE_DEFINITIONS: readonly {
         id: LINKS_ID,
         title: "settings.page.links",
         keywords:
-          "pairing sign in login device invitation link usable active reusable expiry cancel 링크 초대 로그인 기기 연결 만료 재사용 취소",
+          "pairing sign in login device link usable active reusable expiry cancel 링크 로그인 기기 연결 만료 재사용 취소",
       },
     ],
   },
@@ -450,7 +450,7 @@ const PAGE_DEFINITIONS: readonly {
         id: MEMBERS_ID,
         title: "settings.page.members",
         keywords:
-          "local accounts users invite invitation link access roles admin suspend restore transfer ownership",
+          "local accounts users invite invitation link access roles admin suspend restore transfer ownership 초대 링크",
       },
     ],
   },
