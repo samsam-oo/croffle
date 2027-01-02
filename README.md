@@ -1098,13 +1098,23 @@ separate from what your bots remember about you in [USER](docs/documents.md#user
 
 **Choose the right link.** All device pairing links grant
 access to a whole account. Send them privately only to the intended
-device. The default is one use within five minutes. Use an engine address
-the recipient can reach; `localhost` is their computer, not yours.
+device. Use an engine address the recipient can reach; `localhost` is
+their computer, not yours.
+
+Choose how long a link works before you make it: five minutes (the default),
+an hour, a day, a week, until the evening of a day within the next year, or
+with no expiry. It works once unless you check **Reusable**. The address shows
+only then. If you lose it, cancel the link and make another.
+
+**See or cancel links.** Settings → Connections → **Devices** lists your own
+pairing links that still work, and Settings → Administration → **Members** the
+invitations of every owner and admin. **Issued links**, under Connections, has
+them all. Used, expired and cancelled links are gone for good. Up to 5 of your
+pairing links can have no expiry.
 
 **Upgrade:** back up the database before migration `0223` and update the
 engine and web assets together. The [account link API](docs/rpc.md#active-account-links)
-supports longer lifetimes, no expiry, reuse and cancellation. This change
-does not add management screens. Keep a reusable link private even after
+supports longer lifetimes, no expiry, reuse and cancellation. Keep a reusable link private even after
 use. Cancelling it won't undo access already granted. Revoke any unexpected
 devices separately. Links made by server commands and node links still
 work once for five minutes.
@@ -2569,12 +2579,17 @@ for a card: "Ask me before you choose the colors."
   KiB of text in them. An Excel file is turned into CSV on your device: hidden
   sheets are left out, but **hidden rows and columns are sent**. Open "Text the
   bot gets" to see exactly what goes out. Old `.xls` files and files with a
-  password do not work. To show a picture in the current UI, attach it to a
-  message. A separate photo-answer backend is documented in
-  [0435](docs/adr/0435-images-in-question-cards-and-photo-answers.md); it
-  adds no photo-answer UI in this scope. Photo answers have at most six
-  pictures per card, 4 MiB each and 8 MiB together, and remain in chat
-  history and backups. They are not text-only files or a secure form.
+  password do not work.
+- **Photos.** A bot can ask for photos (proposed
+  [ADR 0435](docs/adr/0435-images-in-question-cards-and-photo-answers.md)).
+  Press "Add photo" to choose or take them, or drop or paste them on a
+  computer: up to 6 on a card, 8 MB together. Larger ones are made smaller on
+  your device. They leave it only when you press "Send answer". If one cannot
+  be uploaded, remove it or press "Send again", which goes on from there.
+  The photos stay in the chat and in backups, and go to the bot's AI provider.
+- **Pictures on the card.** The bot can put pictures it sent below a question
+  and beside the options. Press one to see it large; "Choose this one" there
+  picks its option without sending your answer.
 - **After you answer**, the chat keeps a summary that can include what you
   typed, but not file contents. In a direct chat or a private group, the bot may also
   remember a lasting preference for later direct chats with it, without asking
@@ -3529,6 +3544,7 @@ Each address starts with your engine's own, for example
 | `/chats/people/join` | Join a room with a legacy invitation. |
 | `/settings/federation` | Settings → Administration → Federation (owner and admins only). |
 | `/settings/members` | Settings → Administration → Members (owner and admins only). |
+| `/settings/links` | Settings → Connections → Issued links: the pairing and invitation links that still work. |
 | `/chats/shared/<ROOM_ID>` | A shared conversation you belong to, not an invitation. |
 | `/chats/new?bots=7,3` | A new chat with bots 7 and 3 chosen, 1 to 64 of them, each once; the first is the lead. |
 | `/chats` | The chat list, on a phone. |

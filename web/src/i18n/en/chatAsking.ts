@@ -47,6 +47,7 @@ export default {
   "chatAsking.card.progress": "Question {step} of {total}",
   "chatAsking.card.send": "Send answer",
   "chatAsking.card.sendAll": "Send answers",
+  "chatAsking.card.sendAgain": "Send again",
   "chatAsking.card.sending": "Sending…",
   "chatAsking.guide.answer": "Answer",
   "chatAsking.guide.before": "Back to the message",
@@ -119,6 +120,26 @@ export default {
   "chatAsking.friend.shares": "This shares your name and this question.",
   "chatAsking.friend.title": "Ask {name}?",
   "chatAsking.friend.waiting": "Waiting for {name}",
+  "chatAsking.photo.add": "Add photo",
+  "chatAsking.photo.done": "Done",
+  "chatAsking.photo.failed": "Failed",
+  "chatAsking.photo.limits": "Up to 6 photos, 8 MB together.",
+  "chatAsking.photo.notSent":
+    "1 photo was not uploaded. Remove it or send again.",
+  "chatAsking.photo.open": "Open photo {number}",
+  "chatAsking.photo.progress": "Uploading photo {number} of {total}…",
+  "chatAsking.photo.remove": "Remove photo {number}",
+  "chatAsking.photo.sending": "Uploading",
+  "chatAsking.photo.tooMany":
+    "Up to 6 photos, 8 MB together. Some were left out.",
+  "chatAsking.photo.waiting": "Waiting",
+  "chatAsking.photo.ways": "You can also drop or paste them.",
+  "chatAsking.picture.choose": "Choose this one",
+  "chatAsking.picture.chooseHint":
+    "This only picks it. Send your answer from the card.",
+  "chatAsking.picture.failed": "Could not load the picture",
+  "chatAsking.picture.list": "Pictures for “{question}”",
+  "chatAsking.picture.loading": "Loading the picture",
   "chatAsking.picture.of": "picture of {option}",
   "chatAsking.picture.open": "Open larger",
   "chatAsking.picture.openOf": "Open picture of {option} larger",
@@ -151,6 +172,8 @@ export default {
   "chatAsking.problem.orderAll": "Put every option in order.",
   "chatAsking.problem.orderOrSkip": "Put the options in order or skip it.",
   "chatAsking.problem.other": "Write your answer or choose an option.",
+  "chatAsking.problem.photo": "Add a photo.",
+  "chatAsking.problem.photoOrSkip": "Add a photo or skip this question.",
   "chatAsking.problem.step": "Enter a multiple of {step}.",
   "chatAsking.problem.stepFrom": "Enter {min} plus a multiple of {step}.",
   "chatAsking.problem.tooLong": {
@@ -184,6 +207,8 @@ export default {
   "chatAsking.send.failed": "Could not send your answer. Try again.",
   "chatAsking.send.limited": "Too many requests. Try again in a moment.",
   "chatAsking.send.notSent": "Your answer was not sent. Try again.",
+  "chatAsking.send.photosGone":
+    "The uploaded photos can no longer be used. Send your answer again.",
   "chatAsking.send.refused":
     "The engine refused these answers. Remove any passwords or keys.",
   "chatAsking.send.tooLong":
@@ -193,5 +218,9 @@ export default {
   "chatAsking.summary.delegated": "Left to the bot",
   "chatAsking.summary.expired": "Not answered in time",
   "chatAsking.summary.interrupted": "The bot stopped before an answer",
+  "chatAsking.summary.photos": {
+    one: "{count} photo",
+    other: "{count} photos",
+  },
   "chatAsking.summary.skipped": "Skipped",
 } as const satisfies Area<"chatAsking">;

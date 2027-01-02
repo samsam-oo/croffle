@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
 import { setLocale, t } from "../../i18n";
+import { accountLink } from "../../test/links";
 import { openOptions, pickOption } from "../../test/select";
 import type { ApprovalMode, ApprovalPolicy } from "../ai/approvalPolicy";
 import type {
@@ -129,6 +130,8 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
         phone_after: 3,
         chats: {},
       });
+    case "GET /api/links":
+      return json(200, { links: [] });
     case "GET /api/telemetry":
       return json(200, telemetry);
     case "GET /api/federation":
@@ -905,7 +908,7 @@ describe("server membership", () => {
     expect(
       within(dialog).getByText("No settings match “invite member”."),
     ).toBeVisible();
-    for (const query of ["join room", "federation"]) {
+    for (const query of ["invitation", "초대", "join room", "federation"]) {
       await searchFor(user, dialog, query);
       expect(
         within(dialog).getByText(`No settings match “${query}”.`),
@@ -1101,7 +1104,10 @@ describe("server membership", () => {
     const user = userEvent.setup();
     const member = directory("member");
     const token = "ab".repeat(32);
-    vi.mocked(member.account).mockResolvedValueOnce({ token });
+    vi.mocked(member.account).mockResolvedValueOnce({
+      token,
+      link: accountLink(),
+    });
     render(<Harness people={member} />);
     const dialog = await openSettings(user, "Devices");
     const settings = within(dialog);
@@ -1119,6 +1125,8 @@ describe("server membership", () => {
     expect(member.account).not.toHaveBeenCalled();
 
     await user.click(pair);
+    expect(member.account).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Create link" }));
     const qr = await screen.findByRole("img", {
       name: "Device pairing QR code",
     });
@@ -1126,7 +1134,11 @@ describe("server membership", () => {
     expect(qr).toBeVisible();
     expect(screen.getByRole("heading", { name: /@river/u })).toBeVisible();
     expect(link).toHaveValue(`${window.location.origin}/#pair=${token}`);
-    expect(member.account).toHaveBeenCalledExactlyOnceWith({ op: "pair" });
+    expect(member.account).toHaveBeenCalledExactlyOnceWith({
+      op: "pair",
+      expiry: "5m",
+      reusable: false,
+    });
     expect(window.location.href).not.toContain(token);
     expect(
       JSON.stringify([window.history.state, localStorage, sessionStorage]),
@@ -1144,7 +1156,10 @@ describe("server membership", () => {
     const user = userEvent.setup();
     const owner = directory("owner");
     const token = "e".repeat(64);
-    vi.mocked(owner.account).mockResolvedValueOnce({ token });
+    vi.mocked(owner.account).mockResolvedValueOnce({
+      token,
+      link: accountLink({ kind: "invite" }),
+    });
     render(<Harness people={owner} />);
     const dialog = await openSettings(user, "Members");
     await user.click(
@@ -1153,12 +1168,17 @@ describe("server membership", () => {
     const invite = within(
       await screen.findByRole("dialog", { name: "Invite member" }),
     );
+    await user.click(invite.getByRole("button", { name: "Create link" }));
     expect(
-      invite.getByRole("textbox", { name: "Invitation link" }),
+      await invite.findByRole("textbox", { name: "Invitation link" }),
     ).toHaveValue(`${window.location.origin}/#pair=${token}`);
     expect(invite.queryByRole("img")).toBeNull();
     expect(invite.queryByText(/Scan QR code/u)).toBeNull();
-    expect(owner.account).toHaveBeenCalledWith({ op: "invite" });
+    expect(owner.account).toHaveBeenCalledWith({
+      op: "invite",
+      expiry: "5m",
+      reusable: false,
+    });
   });
 
   it("drops a pending transfer when the owner's role changes", async () => {
@@ -1246,6 +1266,7 @@ describe("settings pages", () => {
         "Integrations",
         "Nodes",
         "Devices",
+        "Issued links",
         "Channels",
         "Vault",
       ].map((name) => nav.getByRole("button", { name })),

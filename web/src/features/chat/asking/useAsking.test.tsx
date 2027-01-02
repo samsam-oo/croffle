@@ -15,7 +15,7 @@ import type { Bot, ChatEvent, ChatRoom, Engine } from "../../connection";
 import type { Shot } from "../../screen/shots";
 import { Conversation } from "../Conversation";
 import type { AskRequest, Question } from "./types";
-import { useAsking } from "./useAsking";
+import { getAsking, useAsking } from "./useAsking";
 
 const KEY = "device-key";
 const FIRST = "a".repeat(32);
@@ -68,6 +68,8 @@ function ask(
 
 const server = {
   requests: [] as readonly AskRequest[],
+  /** Those that ask for photos, which come apart. */
+  photos: undefined as readonly unknown[] | undefined,
   loads: 0,
   /** Loads fail with this status until it is null. */
   down: null as number | null,
@@ -89,10 +91,10 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
   expect(new Headers(init.headers).get("Authorization")).toBe(`Bearer ${KEY}`);
   if (init.method === "GET") {
     server.loads += 1;
-    const { requests, down, gate } = server;
+    const { requests, photos, down, gate } = server;
     await gate;
     return down === null
-      ? json(200, { requests })
+      ? json(200, { requests, photo_requests: photos })
       : json(down, { error: down === 404 ? "not_found" : "unavailable" });
   }
   if (typeof init.body !== "string") {
@@ -107,6 +109,7 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
 
 beforeEach(() => {
   server.requests = [];
+  server.photos = undefined;
   server.loads = 0;
   server.down = null;
   server.refuse = null;
@@ -508,4 +511,40 @@ describe("open questions that do not load", () => {
       ).not.toBeInTheDocument();
     },
   );
+});
+
+describe("the list of open questions", () => {
+  const photo = (image: unknown) => ({
+    ...ask(SECOND, "Show me"),
+    turn: "3",
+    prompt: {
+      title: "Show me",
+      questions: [
+        { id: "p", type: "photo", title: "Show me", images: [image] },
+      ],
+    },
+  });
+
+  it("puts those that ask for photos among the others by their turn", async () => {
+    server.requests = [
+      ask(FIRST, "First"),
+      ask("c".repeat(32), "Third", { turn: "12" }),
+    ];
+    server.photos = [photo({ image: 0, gallery: 1, image_cursor: "42" })];
+    const { requests } = await getAsking(KEY);
+    expect(requests.map(({ prompt }) => prompt.title)).toEqual([
+      "First",
+      "Show me",
+      "Third",
+    ]);
+  });
+
+  it.each([
+    { image: 0, image_cursor: "4x" },
+    { image: -1, image_cursor: "42" },
+    { image: 0.5, image_cursor: "42" },
+  ])("refuses a picture it could not load: %o", async (image) => {
+    server.photos = [photo(image)];
+    await expect(getAsking(KEY)).rejects.toThrow();
+  });
 });

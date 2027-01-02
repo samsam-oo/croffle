@@ -251,6 +251,47 @@ describe("choices", () => {
     });
   });
 
+  it("loads each option's picture from its own message and picks it from the larger view", async () => {
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", (path: string) => {
+      asked.push(path);
+      return Promise.resolve(
+        new Response(Uint8Array.from([...PNG, asked.length]), {
+          headers: { "Content-Type": "image/png" },
+        }),
+      );
+    });
+    const user = userEvent.setup();
+    const onChange = show({
+      type: "multi_select",
+      options: [
+        { id: "a", label: "Grid", image: 2, image_cursor: "42" },
+        { id: "b", label: "Words only" },
+        { id: "c", label: "Rows", image: 0, image_cursor: "57" },
+      ],
+    });
+    const grid = await screen.findByRole("button", {
+      name: "Open picture of Grid larger",
+    });
+    expect(asked).toEqual(["/api/chat/images/42/2", "/api/chat/images/57/0"]);
+    expect(screen.queryByRole("button", { name: /Words only/u })).toBeNull();
+    await user.click(grid);
+    await user.keyboard("{ArrowRight}");
+    const view = within(
+      screen.getByRole("dialog", { name: "picture of Rows" }),
+    );
+    expect(view.getByText("2/2")).toBeVisible();
+    await user.click(view.getByRole("button", { name: "Choose this one" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({
+      state: "answered",
+      options: ["c"],
+    });
+    expect(
+      screen.getByRole("button", { name: "Open picture of Rows larger" }),
+    ).toHaveFocus();
+  });
+
   it("shows the bot's screenshot beside its options, or says there is none", () => {
     const question = {
       type: "single_select",

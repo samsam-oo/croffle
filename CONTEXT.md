@@ -42,9 +42,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0440](docs/adr/0440-active-account-links.md)): app-issued device and
   invitation links support selectable expiry, no expiry, reuse, active-only
   listing and cancellation. Sign-in links belong to one account; all managers
-  share invitations. Disconnect revokes the active device and its links, not
+  share invitations. **Pair another device** and **Invite member** ask for the
+  expiry and reuse first. Devices and Members list their usable links, and
+  Settings → Connections → Issued links has both kinds. Disconnect revokes the active device and its links, not
   other devices' links. [RPC](docs/rpc.md#active-account-links), migration
-  `0223` on the existing tables. Back up first. No management screens here.
+  `0223` on the existing tables. Back up first.
 
 - **Explicit chat references and form mentions** (owner direction, items
   28/28b; details drafted in proposed
@@ -100,8 +102,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0435](docs/adr/0435-images-in-question-cards-and-photo-answers.md)):
   question pictures below the question, small pictures beside choices, a
   selection action in the enlarged view, and a separate photo-answer
-  question are the approved direction. This work is **backend only**, after
-  [0431](docs/adr/0431-questions-without-a-deadline.md); it adds no UI.
+  question are the approved direction, after
+  [0431](docs/adr/0431-questions-without-a-deadline.md). The app shows all of
+  them; photos are uploaded only when the answer is sent, and a failed one is
+  sent again without the others. Not tried on a real phone or with a real AI.
   `questions[].images` and choice `image`/`gallery` references can use
   several visible chat galleries from the same bot, chat and turn, never
   channel-only ones, not only the newest six pictures. New `photo` answers
@@ -2091,8 +2095,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   puts one card with 1 to 12 questions into the chat, with the original 17
   input types and six presentations, and its turn goes on with the answer.
   The backend adds the separate `photo` type in
-  [0435](docs/adr/0435-images-in-question-cards-and-photo-answers.md), without
-  new client controls. It works in every turn,
+  [0435](docs/adr/0435-images-in-question-cards-and-photo-answers.md), with
+  an input of its own in the app. It works in every turn,
   whatever started it (proposed 0336); a card from a channel, webhook or friend's
   turn shows in the app under "Channel approvals", and people there are asked in
   plain text. An

@@ -24,11 +24,11 @@ The [exact grammar and client contract](rpc.md#explicit-chat-mentions),
 explicit exception from ordinary recall/history. No migration or real-model
 verification is claimed.
 
-Question cards gain a backend-only picture/photo contract in proposed
+Question cards gain pictures and photo answers in proposed
 [ADR 0435](adr/0435-images-in-question-cards-and-photo-answers.md), following
 [0431](adr/0431-questions-without-a-deadline.md). The owner chose H option A
-for both picture placement and a separate photo-answer question; the
-approved UI is not implemented in this scope. Cards can reference several
+for both picture placement and a separate photo-answer question, and the
+app shows both. Cards can reference several
 visible chat galleries of the same bot, chat and turn. Answer photos use
 existing image uploads: six per card, 4 MiB each, 8 MiB total.
 `QuestionsGet` keeps photo
@@ -816,9 +816,11 @@ the project owner has not accepted yet; it is not a requirement.
 | [0435](adr/0435-images-in-question-cards-and-photo-answers.md) | Images in question cards and photo answers | proposed; owner chose H option A for question pictures and a separate photo-answer type, including several galleries, 2027-01-01. Backend/RPC/model contract only; migration `0221` changes `events_image_kind` and adds a nullable retry digest to `asking`, no table. Photo retention and upgrade/backup limits linked above; no new UI or verification claim |
 | [0423](adr/0423-node-coding-workers.md) | Node coding workers over ACP | proposed; node delegation, questions, approvals, wake and lazy progress owner-directed; adapter pin, limits and RPC drafted; screens in 0436 |
 | [0436](adr/0436-coding-work-beside-and-below-the-chat.md) | Coding work beside and below the chat | proposed; owner directions with confirmed drafts, 2027-01-01: chips and a sheet on a phone, one row of tabs on a computer, approval only in the work, folded changes and output; leaving a question to the bot, the capability mark, limits and live updates drafted. Amends 0366, 0367, 0401 and 0423 in part. Not verified with a real Claude Code login or on real phones |
+| [0435](adr/0435-images-in-question-cards-and-photo-answers.md) | Images in question cards and photo answers | proposed; owner chose H option A for question pictures and a separate photo-answer type, including several galleries, 2027-01-01. Engine contract and the app's card pictures, choosing in the large view and photo input; migration `0221` changes `events_image_kind` and adds a nullable retry digest to `asking`, no table. Photo retention and upgrade/backup limits linked above; no real phone or AI verified |
+| [0423](adr/0423-node-coding-workers.md) | Node coding workers over ACP | proposed; node delegation, questions, approvals, wake and lazy progress owner-directed; adapter pin, limits and RPC drafted; no activity UI |
 | [0437](adr/0437-ask-the-owner-by-tool.md) | Ask the owner by tool | proposed; owner-directed removal of the model's offer form, room-only `/ask_owner` with unchanged two-step consent drafted |
 | [0438](adr/0438-room-refusals-in-the-bots-own-words.md) | Room refusals in the bot's own words | proposed; owner-directed 2027-01-02: remove model-selected `decline` and fixed refusal text; ordinary conversation and refusals use `reply`, offers only for private information or owner decisions, never private-context extraction or bypass attempts; privacy guidance, internal-format blocking, engine failures and owner-selected Decline unchanged; would amend 0159 item 5 and 0403 section 6 in part; two authored refusal fixtures replace historical captures, not new CLI verification |
-| [0440](adr/0440-active-account-links.md) | Active account links | proposed; owner-directed expiry, reuse and cancellation, active links only. Limits and claim receipts drafted; [RPC](rpc.md#active-account-links), migration `0223`, no management UI |
+| [0440](adr/0440-active-account-links.md) | Active account links | proposed; owner-directed expiry, reuse and cancellation, active links only. Limits and claim receipts drafted; [RPC](rpc.md#active-account-links), migration `0223`, choices on making a link, lists on Devices and Members, and an Issued links page |
 
 ## Adding an ADR
 

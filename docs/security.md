@@ -178,7 +178,7 @@ friend or a shared room started
   Cancel exposed links and separately revoke unexpected devices or suspend
   unexpected members: cancellation cannot reverse earlier access.
 - [Active links](rpc.md#active-account-links) show no credentials, only
-  independent handles, kind, dates, reuse and count. A device claim ID is
+  independent handles, kind, issuer, dates, reuse and count. A device claim ID is
   not authentication. Its digest prevents a retry from creating another
   device or account; anyone holding the token can submit a **new** claim.
   Delete the row and receipts on cancellation or single use. Expiry is
@@ -6041,7 +6041,8 @@ only with people who trust its operator and can share its resources.
   including in clipboard history, app links, screenshots and proxy logs.
   Check the address and the recipient independently. Anyone holding a
   reusable invitation can join; there is no proof of the intended
-  recipient's identity or password reset. **Settings → Administration →
+  recipient's identity or password reset. The address shows only in the
+  dialog that made the link, never in the lists of usable links. **Settings → Administration →
   Members → Invite member** is the only place to issue a
   [member invitation](#member-invitations). The page and its search
   results are hidden from ordinary members. Knowing `/settings/members`

@@ -12,7 +12,7 @@ beside choices, a selection action in the enlarged view, and a separate
 photo-answer question rather than a photo button on text answers. Cards
 must compare pictures from several galleries, not only the latest six.
 The owner permits changing `events_image_kind` but forbids a new table.
-This backend-only change follows durable questions and late answers in
+This change follows durable questions and late answers in
 [0431](0431-questions-without-a-deadline.md), extending
 [0116](0116-the-ai-asks-the-user-with-ask.md) and the existing image path in
 [0113](0113-images-in-chat-in-both-directions.md).
@@ -20,8 +20,7 @@ This backend-only change follows durable questions and late answers in
 ## Decision
 
 The approved design direction above is distinct from the following drafted
-backend contract. This scope adds no UI, including the enlarged-view
-selection action, photo picker or answered-card thumbnails.
+backend contract and [client details](#in-the-app).
 
 - A question's `images` is an array of references such as
   `{"image":0,"gallery":1}`. Options of `single_select`, `multi_select`
@@ -85,6 +84,34 @@ See the [RPC contract](../rpc.md#questions-and-saved-answers),
 [ask fields](../documents.md#agent-tool-ask) and
 [privacy limits](../security.md#questions-to-the-user).
 
+### In the app
+
+As on the owner's sheets H-1 and H-2, option A:
+
+- **Below a question** its pictures show whole at one height, 12rem, on a sunken
+  ground. Several scroll sideways with the next one in sight and a count. Their
+  room is taken before they load; a failed one offers a retry, and the question
+  can be answered meanwhile. Pressing one opens the usual image viewer.
+- **Beside an option** of a single or multiple choice a small picture stands at
+  the end of its row. The row picks, the picture opens. `image_select` keeps its
+  tiles.
+- **The large view of an option** has its name, its place among the others and
+  **Choose this one**, which picks it and goes back. It never sends the answer.
+- **A photo question** has one tile to add photos, by the device's own picker
+  with its camera, by dropping and by pasting anywhere on the card. Each tile
+  opens its photo and has a way to take it out. Other formats become PNG or JPEG
+  on the device, as for messages. The questions of a card share the limits.
+- **Sending** uploads them one after another, with the state of each on its tile.
+  The first failure stops it; what is filled in stays, and the next try goes on
+  from that photo. Uploads are used again for four minutes only, and after
+  `invalid_upload` all are uploaded anew. None of this changes the card's height.
+- **Afterwards** the summary keeps small photos that open in the viewer.
+
+Drafted, not on the sheets: an option with a picture makes a quick reply a
+normal choice, and neither Inbox nor a notification answers a question with
+pictures in place. Pictures are loaded only near the visible part of the log, and
+tiles show small copies of them.
+
 ## Alternatives considered
 
 - H option B, a photo button on a text answer, was not chosen by the owner.
@@ -113,8 +140,8 @@ and retry digests are not a secure form, erasure guarantee or disclosure
 grant; a digest can identify a guessed submission. Download authorization
 remains bound to the visible resolution, not hidden source-chat history.
 
-The approved client design is not implemented here. This record makes no
-claim of tests, builds, real-provider behavior or device verification.
+Not tried on a real iPhone or Android phone, in the native apps, with a
+screen reader or with a real AI provider.
 
 ## Open questions
 

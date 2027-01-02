@@ -73,6 +73,8 @@ impl Options {
 pub(super) struct Link {
     id: String,
     kind: Kind,
+    /// Account ID of whoever made it, as in the directory.
+    issued_by: String,
     created_at_ms: i64,
     expires_at_ms: Option<i64>,
     reusable: bool,
@@ -105,35 +107,43 @@ async fn snapshot(state: &AppState, headers: &HeaderMap) -> Result<Snapshot, Fau
     .await?
     .ok_or(Fault::Forbidden)?;
     let mut links = Vec::new();
-    collect(tx.workspace(), Kind::Device, &mut links).await?;
+    collect(tx.workspace(), Kind::Device, &me, &mut links).await?;
     if manager {
-        collect(tx.control(), Kind::Invite, &mut links).await?;
+        collect(tx.control(), Kind::Invite, &me, &mut links).await?;
     }
     links.sort_unstable_by(|a, b| (b.created_at_ms, &b.id).cmp(&(a.created_at_ms, &a.id)));
     Ok(Snapshot { links })
 }
 
-async fn collect(db: &mut PgConnection, kind: Kind, links: &mut Vec<Link>) -> Result<(), Fault> {
+async fn collect(
+    db: &mut PgConnection,
+    kind: Kind,
+    me: &str,
+    links: &mut Vec<Link>,
+) -> Result<(), Fault> {
     let sql = match kind {
         Kind::Device => {
-            "SELECT link_id, floor(extract(epoch FROM coalesce(created_at, expires_at - interval '5 minutes')) * 1000)::bigint, \
+            "SELECT link_id, NULL, floor(extract(epoch FROM coalesce(created_at, expires_at - interval '5 minutes')) * 1000)::bigint, \
             floor(extract(epoch FROM expires_at) * 1000)::bigint, reusable, cardinality(claim_hashes) \
             FROM croffle.pairing_tokens WHERE kind = 'device' AND (expires_at IS NULL OR expires_at > clock_timestamp())"
         }
         Kind::Invite => {
-            "SELECT i.link_id, floor(extract(epoch FROM coalesce(i.created_at, i.expires_at - interval '5 minutes')) * 1000)::bigint, \
+            "SELECT i.link_id, i.invited_by, floor(extract(epoch FROM coalesce(i.created_at, i.expires_at - interval '5 minutes')) * 1000)::bigint, \
             floor(extract(epoch FROM i.expires_at) * 1000)::bigint, i.reusable, cardinality(i.claim_hashes) \
             FROM croffle.member_invites i JOIN croffle.users u ON u.id = i.invited_by \
             WHERE u.provisioned AND NOT u.suspended AND u.role IN ('owner', 'admin') \
             AND (i.expires_at IS NULL OR i.expires_at > clock_timestamp())"
         }
     };
-    for (id, created_at_ms, expires_at_ms, reusable, use_count) in
-        sqlx::query_as(sql).fetch_all(db).await?
+    for (id, issued_by, created_at_ms, expires_at_ms, reusable, use_count) in
+        sqlx::query_as::<_, (String, Option<String>, i64, Option<i64>, bool, i32)>(sql)
+            .fetch_all(db)
+            .await?
     {
         links.push(Link {
             id,
             kind,
+            issued_by: issued_by.unwrap_or_else(|| me.to_owned()),
             created_at_ms,
             expires_at_ms,
             reusable,
@@ -240,6 +250,7 @@ pub(super) async fn issue(
         Link {
             id,
             kind,
+            issued_by: me.to_owned(),
             created_at_ms,
             expires_at_ms,
             reusable: options.reusable,

@@ -971,6 +971,8 @@ const Entry = memo(function Entry({
           >
             <AskSummary
               resolved={item.resolved}
+              cursor={item.cursor}
+              engine={engine}
               actor={actorName(item.actorId, engine)}
             />
           </Arrival>

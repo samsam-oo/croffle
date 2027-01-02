@@ -74,7 +74,7 @@ export function adopt(blob: Blob, id: string): void {
   uploaded.set(blob, { id, at: Date.now() });
 }
 
-/** The uploads of these are part of a message now, and good for no other. */
+/** The uploads of these are used now, and good for nothing else. */
 export function spend({
   images,
   files,
@@ -84,7 +84,7 @@ export function spend({
 }
 
 /** The ID of the upload of `blob`; one from just before is used again. */
-async function idOf(
+export async function uploadOnce(
   blob: Blob,
   upload: (() => Promise<string>) | undefined,
 ): Promise<string> {
@@ -108,11 +108,15 @@ export async function uploadAll(
 ): Promise<Uploaded> {
   const imageIds: string[] = [];
   for (const { image } of images) {
-    imageIds.push(await idOf(image, uploadImage && (() => uploadImage(image))));
+    imageIds.push(
+      await uploadOnce(image, uploadImage && (() => uploadImage(image))),
+    );
   }
   const fileIds: string[] = [];
   for (const file of files) {
-    fileIds.push(await idOf(file.data, uploadFile && (() => uploadFile(file))));
+    fileIds.push(
+      await uploadOnce(file.data, uploadFile && (() => uploadFile(file))),
+    );
   }
   return { imageIds, images, fileIds, files };
 }

@@ -339,10 +339,11 @@ This is a contract, not a verification claim. See proposed [ADR 0414](adr/0414-p
   by default, `"1h"`, `"1d"`, `"7d"`, `"never"` or `"date"`). Only `"date"`
   requires and accepts `expires_at_ms`: Unix milliseconds for the chosen
   local date at 23:59, strictly in the future and at most 366 days ahead.
-  Returns `{token,link}`. Only this reply contains the bearer token.
+  Returns `{token,link}`, `link` as listed below. Only this reply contains the bearer token.
 - `LinksList` (223, no arguments) returns `{links:[link,...]}` newest first.
   A link has `id` (independent opaque 32-digit lowercase hex), `kind`
-  (`"device"` or `"invite"`), `created_at_ms`, `expires_at_ms` (null for
+  (`"device"` or `"invite"`), `issued_by` (account ID of whoever made it;
+  own account for a sign-in link), `created_at_ms`, `expires_at_ms` (null for
   never), `reusable` and `use_count`. Own account's sign-in links only,
   including ordinary operator device links. Owners and admins also see all
   usable invitations. No setup links, nodes, history, hashes or addresses.
@@ -423,8 +424,7 @@ The separate `cards` collection for room offers is unchanged.
 #### Card pictures and photo answers
 
 Proposed [ADR 0435](adr/0435-images-in-question-cards-and-photo-answers.md)
-records owner-approved H option A and the drafted backend contract. No
-photo picker, card picture layout or enlarged-view selection UI is added.
+records owner-approved H option A and the drafted contract.
 
 - **Prompt pictures.** `questions[].images` is an array of
   `{"image":0,"gallery":1}` references; `gallery` is optional and defaults
