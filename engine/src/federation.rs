@@ -510,9 +510,9 @@ async fn send(pool: &PgPool, peer: &str, attempt: Attempt) -> Result<(), Fault> 
 
 /// Over the exchange, which has no way to say what the other server supports:
 /// only what every version knows goes out.
-async fn flush(pool: &PgPool, peer: &str) -> Result<(), Fault> {
+async fn flush(pool: &PgPool, links: &link::Links, peer: &str) -> Result<(), Fault> {
     for _ in 0..32 {
-        let Some(attempt) = outbox::claim(pool, peer, &[]).await? else {
+        let Some(attempt) = outbox::claim(pool, peer, outbox::Route::Exchange(links)).await? else {
             break;
         };
         if let Err(fault) = send(pool, peer, attempt).await {
@@ -544,7 +544,7 @@ pub(crate) async fn tick(state: &AppState) -> Result<(), Fault> {
          WHERE due <= now() ORDER BY due",
     ).fetch_all(pool).await?;
     let mut work = stream::iter(peers.into_iter().filter(|peer| !state.links.open(peer)))
-        .map(|peer| async move { flush(pool, &peer).await })
+        .map(|peer| async move { flush(pool, &state.links, &peer).await })
         .buffer_unordered(4);
     let mut result = Ok(());
     while let Some(update) = work.next().await {
