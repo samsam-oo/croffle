@@ -82,15 +82,25 @@ pub(super) async fn run(
     // With a tool call in it, too large for the futures around it.
     let run = async {
         let (memory, profile) = super::memory::shared(source.c, source.m, source.rules);
+        // From the stored row, which may lack what newer settings default to.
+        let mut tx = registry::pin(source.pool, source.c).await?;
+        let policy: String = sqlx::query_scalar(concat!(
+            "SELECT ",
+            crate::chat::chain::channel_policy!("c.config", "c.sponsor", "c.generation"),
+            " FROM croffle.channel_connections c WHERE c.id = $1",
+        ))
+        .bind(&source.c.id)
+        .fetch_one(&mut *tx)
+        .await?;
         let origin = crate::chat::chain::Origin::Channel {
             connection: source.c.id.clone(),
-            revision: Some(source.c.revision),
+            revision: None,
+            policy: Some(policy),
             memory,
             profile,
             documents: source.rules.memory || source.rules.user_profile,
         };
         let call = tools::Call::default();
-        let mut tx = source.pool.begin().await?;
         crate::chat::chain::set_origin(&mut tx, lease.context(&call).turn, &origin).await?;
         tx.commit().await?;
         run_leased(state, source, prompt, refresh, lookups, typing, &lease).await

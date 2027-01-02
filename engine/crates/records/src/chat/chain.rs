@@ -46,14 +46,35 @@ pub enum Origin {
     },
     Channel {
         connection: String,
-        /// Missing in work that outlives the connection.
+        /// Legacy origins remain bound to their exact saved revision.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         revision: Option<i64>,
+        /// Authority of the connection, excluding its display name.
+        /// Missing, together with revision, in work that outlives it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        policy: Option<String>,
         memory: bool,
         profile: bool,
         documents: bool,
     },
 }
+
+/// SQL identity of a channel's authority, independent of its display name.
+#[macro_export]
+macro_rules! channel_policy {
+    ($config:literal, $sponsor:literal, $generation:literal) => {
+        concat!(
+            "encode(sha256(convert_to(jsonb_build_array((",
+            $config,
+            ") - 'name', ",
+            $sponsor,
+            ", ",
+            $generation,
+            ")::text, 'UTF8')), 'hex')"
+        )
+    };
+}
+pub use crate::channel_policy;
 
 /// SQL predicate for an engine-written origin; missing origins predate this
 /// provenance or belong to ordinary owner turns.
@@ -76,13 +97,21 @@ macro_rules! origin_live {
                    AND g.expires_at > now() AND 'questions:ask' = ANY(g.scopes)) \
              WHEN 'channel' THEN NOT ",
             $origin,
-            " ? 'revision' OR EXISTS (SELECT 1 FROM croffle.channel_connections c \
+            " ? 'revision' AND NOT ",
+            $origin,
+            " ? 'policy' OR EXISTS (SELECT 1 FROM croffle.channel_connections c \
                  WHERE c.id = ",
             $origin,
             "->>'connection' \
-                   AND c.revision = (",
+                   AND CASE WHEN ",
             $origin,
-            "->>'revision')::bigint \
+            " ? 'policy' THEN ",
+            $crate::channel_policy!("c.config", "c.sponsor", "c.generation"),
+            " = ",
+            $origin,
+            "->>'policy' ELSE c.revision = (",
+            $origin,
+            "->>'revision')::bigint END \
                    AND c.config->'enabled' = 'true'::jsonb \
                    AND EXISTS (SELECT 1 FROM croffle.devices d \
                        WHERE d.id = c.sponsor AND d.kind <> 'node')) \
@@ -140,7 +169,7 @@ pub async fn started(
          SELECT $1, CASE WHEN $3 THEN $1 ELSE coalesce(c.root, $2, $1) END, \
                 coalesce(c.depth, 0) + $4, CASE WHEN $2::bigint IS NOT NULL THEN ",
         crate::forbids_memory!("$2"),
-        " END, CASE WHEN c.origin->>'kind' = 'channel' THEN c.origin - 'revision' END \
+        " END, CASE WHEN c.origin->>'kind' = 'channel' THEN c.origin - 'revision' - 'policy' END \
          FROM (SELECT 1) one LEFT JOIN croffle.turn_chains c ON c.turn = $2",
     ))
     .bind(turn)

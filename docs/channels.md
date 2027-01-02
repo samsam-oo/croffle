@@ -156,7 +156,8 @@ implementation details drafted).
   answers use the latest allowed rooms, people and roles, triggers, room
   overrides, memory/profile choices, instructions, tools, typing, context,
   retention, grants and limits. Saving a connection's name, or saving the
-  same settings again, does not interrupt an answer.
+  same settings again, does not interrupt an answer, its tools or its question
+  cards. Slack Stop keeps working, too.
 - **Replace credentials reconnects only that platform bot.** The previous
   Slack or Discord session ends before its replacement opens. The inbox
   worker and already queued messages stay; replayed deliveries are still
@@ -1805,7 +1806,7 @@ The answer:
 | Slack: no steps, only "입력 중…" | The answer goes to a thread; the app is declared as an agent and was installed again ([setup](#slack)); the workspace has the feature |
 | Slack: "working", but no steps | Quick answers show none, nor do those also shown in the channel ([more](#progress-and-stop-in-slack)) |
 | Slack: no stop button | The app is subscribed to `agent_session_stopped` and was installed again |
-| Slack: Stop does nothing | Only the person who asked can stop the answer, and only until it is being posted; the settings were not changed meanwhile |
+| Slack: Stop does nothing | Only the person who asked can stop the answer, and only until it is being posted; a name-only or identical save does not affect Stop |
 | Slack: the steps ended, but there is no answer | The person who asked stopped it, the answer failed or was held back, or the connection was changed meanwhile ([more](#progress-and-stop-in-slack)). Ask again |
 | Discord: a thread without an answer | The answer failed or was held back after the thread was opened ([more](#new-threads-on-discord)). Ask again there, or delete the thread in Discord |
 | A message "입력 중…" stays in Slack | The bot could not remove it, for example because the engine stopped or the connection changed ([why](#while-the-bot-is-typing)). Delete it in Slack and ask again |

@@ -821,6 +821,49 @@ async fn only_a_person_in_a_thread_gets_a_plan_and_only_live_updates_a_lookup() 
 }
 
 #[tokio::test]
+async fn name_only_and_identical_saves_keep_slack_stop_working() {
+    for rename in [false, true] {
+        let live = Live::with(ANSWER, "slack", typing_rules("thread")).await;
+        let _hold = live.hold();
+        let m = asked("what shipped?");
+        let pressed = async {
+            live.fake.until(SESSION, 1).await;
+            let mut config = live.c.config.clone();
+            if rename {
+                config.name = "Renamed".to_owned();
+            }
+            let saved = registry::save(
+                &live.db.pool,
+                live.c.sponsor,
+                Some(&live.c.id),
+                Some(live.c.revision),
+                config,
+                None,
+            )
+            .await
+            .expect("save connection");
+            stop::received(
+                &live.state.channels,
+                &saved,
+                LIVE_ROOM,
+                MESSAGE,
+                USER,
+                "1700000001.000000",
+            );
+        };
+        let ((), done) = tokio::join!(pressed, live.process(&live.state, &m));
+        assert_eq!(done, Ok(()));
+        assert_eq!(holding(&live.calls(), ANSWER), 0);
+        let last = shown(&live.db).await.pop().expect("stop event");
+        assert_eq!(
+            last.1,
+            format!("slack {MESSAGE} stopped {}\n", owner(&live).await),
+        );
+        live.db.drop().await;
+    }
+}
+
+#[tokio::test]
 async fn only_who_asked_can_stop_an_answer_and_only_the_running_one() {
     let rules = json!({
         "receive_only": false, "reply": "thread", "processing": "eyes",

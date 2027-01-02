@@ -816,6 +816,11 @@ async fn private_chats_are_refused_where_memory_or_the_profile_is_withheld() {
 }
 
 async fn delayed_channel_card(live: &Live) -> String {
+    delayed_channel_card_after_save(live, None).await
+}
+
+/// Saves while the original turn still waits for its open question.
+async fn delayed_channel_card_after_save(live: &Live, rename: Option<bool>) -> String {
     live.look_up(&[
         r#"/ask {"title":"Report","questions":[{"id":"tone","type":"text","title":"Tone?"}]}"#,
     ]);
@@ -830,6 +835,9 @@ async fn delayed_channel_card(live: &Live) -> String {
                 .await
                 .expect("open card");
                 if let Some(request) = request {
+                    if let Some(rename) = rename {
+                        save_display_name(live, rename).await;
+                    }
                     sqlx::query(
                         "UPDATE croffle.asking SET created_at = now() - interval '2 minutes' \
                          WHERE request_id = $1",
@@ -853,6 +861,70 @@ async fn delayed_channel_card(live: &Live) -> String {
 fn channel_answer(request: &str) -> Value {
     json!({"request_id":request,"status":"answered",
         "answers":{"tone":{"state":"answered","value":"Dry"}}})
+}
+
+async fn save_display_name(live: &Live, rename: bool) {
+    let mut config = live.c.config.clone();
+    if rename {
+        config.name = "Renamed".to_owned();
+    }
+    registry::save(
+        &live.db.pool,
+        live.c.sponsor,
+        Some(&live.c.id),
+        Some(live.c.revision),
+        config,
+        None,
+    )
+    .await
+    .expect("save connection");
+}
+
+#[tokio::test]
+async fn name_only_and_identical_saves_keep_running_tools_authorized() {
+    for rename in [false, true] {
+        let live = with_setup(true, "auto").await;
+        live.look_up(&[NODES]);
+        let hold = live.hold();
+        let saving = async {
+            live.until_asked(1).await;
+            save_display_name(&live, rename).await;
+            fs::remove_file(&hold).expect("continue tool call");
+        };
+        let incoming = connect_request("681");
+        let ((), processed) = tokio::join!(saving, live.process(&live.state, &incoming));
+        processed.expect("answer after save");
+        let reply = live.replies().remove(0).expect("nodes remain authorized");
+        let nodes: Value = serde_json::from_str(&reply).expect("nodes JSON");
+        assert_eq!(nodes["nodes"], json!([]));
+        live.db.drop().await;
+    }
+}
+
+#[tokio::test]
+async fn delayed_channel_answers_survive_name_only_and_identical_saves() {
+    for rename in [false, true] {
+        let live = with_setup(true, "auto").await;
+        let person = Person::of(&live).await;
+        let request = delayed_channel_card_after_save(&live, Some(rename)).await;
+        person
+            .post(RpcMethod::QuestionAnswer, &channel_answer(&request))
+            .await;
+        live.look_up(&[NODES]);
+        assert_eq!(
+            crate::chat::schedule::pass(&live.state.chat, &crate::channels::Channels::default())
+                .await,
+            Ok(1),
+        );
+        let reply = live
+            .replies()
+            .pop()
+            .expect("tool reply")
+            .expect("authorized");
+        let nodes: Value = serde_json::from_str(&reply).expect("nodes JSON");
+        assert_eq!(nodes["nodes"], json!([]));
+        live.db.drop().await;
+    }
 }
 
 #[tokio::test]
@@ -1003,7 +1075,7 @@ async fn channel_schedules_outlive_connection_changes_and_keep_private_read_poli
 
 #[tokio::test]
 async fn delayed_channel_answers_require_an_unchanged_enabled_connection() {
-    for remove in [false, true] {
+    for change in ["remove", "disable", "narrow", "generation", "sponsor"] {
         for answered_first in [false, true] {
             let live = with_setup(true, "auto").await;
             let person = Person::of(&live).await;
@@ -1013,17 +1085,32 @@ async fn delayed_channel_answers_require_an_unchanged_enabled_connection() {
                     .post(RpcMethod::QuestionAnswer, &channel_answer(&request))
                     .await;
             }
-            if remove {
-                sqlx::query("DELETE FROM croffle.channel_connections WHERE id = $1")
-                    .bind(&live.c.id)
-                    .execute(&live.db.pool)
-                    .await
-                    .expect("remove connection");
-            } else {
-                sqlx::query(
-                    "UPDATE croffle.channel_connections SET config = jsonb_set(config, '{enabled}', 'false') WHERE id = $1",
-                ).bind(&live.c.id).execute(&live.db.pool).await.expect("disable connection");
-            }
+            let statement = match change {
+                "remove" => "DELETE FROM croffle.channel_connections WHERE id = $1",
+                "disable" => {
+                    "UPDATE croffle.channel_connections SET config = \
+                    jsonb_set(config, '{enabled}', 'false') WHERE id = $1"
+                }
+                "narrow" => {
+                    "UPDATE croffle.channel_connections SET revision = revision + 1, \
+                    config = jsonb_set(config, '{rules,app_tools}', 'false') WHERE id = $1"
+                }
+                "generation" => {
+                    "UPDATE croffle.channel_connections SET generation = \
+                    CASE WHEN generation = repeat('a', 64) THEN repeat('b', 64) \
+                    ELSE repeat('a', 64) END WHERE id = $1"
+                }
+                "sponsor" => {
+                    "UPDATE croffle.channel_connections SET sponsor = \
+                    (SELECT max(id) FROM croffle.devices WHERE kind <> 'node') WHERE id = $1"
+                }
+                _ => unreachable!("known connection change"),
+            };
+            sqlx::query(statement)
+                .bind(&live.c.id)
+                .execute(&live.db.pool)
+                .await
+                .expect("change connection authority");
             if !answered_first {
                 let response = crate::rpc::testing::invoke(
                     person.addr,
