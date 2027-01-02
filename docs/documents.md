@@ -208,9 +208,9 @@ bot (proposed [ADR 0359](adr/0359-shared-skills.md)):
   table (proposed [0402](adr/0402-manage-many-skills.md)).
 
 **In the table** you can search, show only skills that are on or off, that one bot
-can use or that have a certain scope, and sort by last change or title. Turn a
+can use, and sort by last change or title. Turn a
 skill on or off right in its row. To change several, select them, also on more
-than one page, and turn them on or off or delete them
+than one page, and turn them on or off, share or delete them
 together. Another search, filter or order clears the selection. A skill that
 cannot be changed, such as one that is too long or was changed meanwhile, stays
 as it is and stays selected; the others are changed.
@@ -219,9 +219,14 @@ as it is and stays selected; the others are changed.
 bot alone: in a bot's profile for that bot, under Settings for the bot you pick in
 the form (proposed
 [0408](adr/0408-dangerous-buttons-ask-in-place-and-other-web-fixes.md)). Open a
-skill to turn it on or off, edit or delete it. The app shows which bots use a skill
-but does not change that; an edit keeps it. To give a skill to all bots, ask a bot
-to [promote it](#promote-or-demote-a-skill).
+skill to turn it on or off, edit, share or delete it.
+
+**Used by** on the page of a skill opens the choice of the bots that use it (proposed
+[0445](adr/0445-share-skills-in-the-app.md)): all bots, later ones included, or
+chosen ones. Its original bot always can. Nothing changes until you press the
+button, which says what it does; with nobody else chosen it is "Stop sharing".
+**Share** in the table does the same to all selected skills. Sharing removes the
+skill's links to memory documents for good. An edit keeps who uses a skill.
 
 - **What you do here needs no card,** even with the bot's "Skills" approval on
   Manual: it is your own decision. Read a text before you turn it on.
@@ -2022,7 +2027,8 @@ this skill."
 
 ##### Promote or demote a skill
 
-Ask a bot, or use the engine's API; the app has no choice for it.
+Choose it in the app ([Manage skills](#manage-skills)), ask a bot, or use the
+engine's API.
 
 - **For all bots** (`promote`) shares an owner-only skill. It stays on or
   off as it was. Its links to the bot's notes are removed; text and versions

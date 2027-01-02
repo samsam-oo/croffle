@@ -428,7 +428,8 @@ when disabled. `/settings/notifications` and its `reply-finished` and
 
 **Skill management** at `/settings/skills` lists skills for one bot, chosen bots
 and all bots, not just shared skills. A skill opens on a page that is edited in
-place (`src/features/skills/SkillDetail.tsx`). Existing skill detail and
+place (`src/features/skills/SkillDetail.tsx`), and `SkillShare.tsx` chooses who
+uses one skill or several. Existing skill detail and
 new-skill links remain valid. Choosing every current bot remains a chosen selection; only
 **All bots** includes future bots. Archive search matches titles, bots and folders
 by default; message search is opt-in and shows a short snippet of the newest

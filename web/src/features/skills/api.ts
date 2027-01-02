@@ -49,6 +49,21 @@ export interface Skill extends Revision {
   readonly bot_id: number | null;
 }
 
+/** Who uses a skill. Its own bot does in any case. */
+export type Audience =
+  | { readonly visibility: "owner" | "all" }
+  | { readonly visibility: "selected"; readonly bot_ids: readonly number[] };
+
+/** Whether `bot` uses it while it is on. */
+export function reaches(
+  { visibility, bot_id, bot_ids }: Skill,
+  bot: number,
+): boolean {
+  return (
+    visibility === "all" || bot_id === bot || bot_ids?.includes(bot) === true
+  );
+}
+
 /** A skill with its steps. */
 export interface SkillText extends Skill {
   readonly content: string;
@@ -258,6 +273,27 @@ export function actOnSkill(
   return change(key, from, { op });
 }
 
+function isUsedBy(skill: Skill, audience: Audience): boolean {
+  if (skill.visibility !== audience.visibility) return false;
+  if (audience.visibility !== "selected") return true;
+  const ids = skill.bot_ids ?? [];
+  return (
+    ids.length === audience.bot_ids.length &&
+    audience.bot_ids.every((id) => ids.includes(id))
+  );
+}
+
+/** Changes who uses it; its text and whether it is on stay. */
+export async function shareSkill(
+  key: string,
+  from: Skill,
+  audience: Audience,
+): Promise<Skill> {
+  const shared = await change(key, from, { op: "visibility", ...audience });
+  if (!isUsedBy(shared, audience)) throw invalid();
+  return shared;
+}
+
 export async function deleteSkill(key: string, from: Skill): Promise<void> {
   const reply = await post(key, {
     op: "delete",
@@ -268,9 +304,9 @@ export async function deleteSkill(key: string, from: Skill): Promise<void> {
 }
 
 /** What `batchSkills` does with each skill, as the change of one does. */
-export interface SkillBatch {
-  readonly action: "enable" | "disable" | "delete";
-}
+export type SkillBatch =
+  | { readonly action: "enable" | "disable" | "delete" }
+  | ({ readonly action: "visibility" } & Audience);
 
 const REFUSALS = ["invalid", "conflict", "limited"] as const;
 export type SkillRefusal = (typeof REFUSALS)[number];
@@ -292,6 +328,8 @@ function isDone(changed: Skill, batch: SkillBatch): boolean {
       return changed.enabled;
     case "disable":
       return !changed.enabled;
+    case "visibility":
+      return isUsedBy(changed, batch);
     case "delete":
       return false;
   }

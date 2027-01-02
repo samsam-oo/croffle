@@ -1,31 +1,30 @@
 import { ChevronRight } from "lucide-react";
-import type { ReactNode, Ref } from "react";
+import type { ReactNode } from "react";
 
-import { Button } from "../../ui";
+import { Button, type ButtonProps } from "../../ui";
 
-/** A row of a `SettingsGroup` that opens a page with more of it. */
+/**
+ * A row of a `SettingsGroup` that opens a page with more of it, or a dialog as
+ * its `DialogTrigger`, which then does without `onOpen`.
+ */
 export function OpenRow({
-  ref,
   label,
   description,
   value,
-  disabled,
   onOpen,
-}: {
-  readonly ref?: Ref<HTMLButtonElement> | undefined;
+  ...props
+}: Omit<ButtonProps, "value" | "children" | "className"> & {
   readonly label: string;
   readonly description?: ReactNode;
   /** What is in there in short, such as how many. */
   readonly value?: ReactNode;
-  readonly disabled?: boolean;
-  readonly onOpen: () => void;
+  readonly onOpen?: () => void;
 }) {
   return (
     <Button
-      ref={ref}
+      {...props}
+      {...(onOpen === undefined ? {} : { onClick: onOpen })}
       variant="ghost"
-      disabled={disabled}
-      onClick={onOpen}
       className="
         settings-row w-full justify-start gap-4 rounded-2xl px-5 py-4 text-left
         font-normal whitespace-normal
@@ -40,7 +39,9 @@ export function OpenRow({
         )}
       </span>
       {value === undefined ? null : (
-        <span className="shrink-0 text-sm text-muted-foreground tabular-nums">
+        <span className="
+          max-w-1/2 shrink-0 text-sm text-muted-foreground tabular-nums
+        ">
           {value}
         </span>
       )}

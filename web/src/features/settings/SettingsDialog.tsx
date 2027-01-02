@@ -353,7 +353,7 @@ const PAGE_DEFINITIONS: readonly {
         id: SKILLS_ID,
         title: "settings.item.skills",
         keywords:
-          "shared skills skill management common every all bots procedure instructions steps how to 스킬 관리 공유 공용 모든 봇 절차 방법",
+          "shared skills skill management common every all bots chosen share sharing unshare procedure instructions steps how to 스킬 관리 공유 해제 공용 모든 봇 선택한 봇 쓰는 봇 절차 방법",
       },
     ],
   },

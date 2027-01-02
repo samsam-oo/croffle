@@ -14,7 +14,7 @@ import { PlainText } from "../chat/PlainText";
 import { displayLabels } from "../labels";
 import { ChannelPanel, ChannelTabs } from "../settings/ChannelTabs";
 import { Problem } from "../settings/Problem";
-import type { SkillText } from "../skills/api";
+import { reaches, type SkillText } from "../skills/api";
 import { BotSkill } from "../skills/BotSkill";
 import { SkillLimit } from "../skills/SkillControls";
 import {
@@ -400,6 +400,11 @@ function DocumentPage(
                 bots={props.engine.bots}
                 onChanged={(next) => {
                   onChanged();
+                  if (!reaches(next, botId)) {
+                    // Other bots still have it, so it is gone only here.
+                    onBack();
+                    return;
+                  }
                   accept({ ...doc, ...next });
                   props.onPage(0);
                 }}

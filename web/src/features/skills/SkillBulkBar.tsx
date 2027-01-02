@@ -1,9 +1,11 @@
-import { Moon, Power, Trash2, X, type LucideIcon } from "lucide-react";
+import { Moon, Power, Trash2, Users, X, type LucideIcon } from "lucide-react";
 import { useState } from "react";
 
 import { t } from "../../i18n";
 import { Button, cn, ConfirmDialog, type ButtonProps } from "../../ui";
+import type { Bot } from "../connection";
 import type { SkillBatch } from "./api";
+import { ShareDialog } from "./SkillShare";
 
 /** One thing to do with all chosen skills; its text goes below on a phone. */
 function Action({
@@ -84,6 +86,7 @@ function Delete({
 /** What to do with all chosen skills at once. */
 export function SkillBulkBar({
   count,
+  bots,
   wide,
   online,
   busy,
@@ -91,6 +94,7 @@ export function SkillBulkBar({
   onClear,
 }: {
   readonly count: number;
+  readonly bots: readonly Bot[];
   readonly wide: boolean;
   readonly online: boolean;
   readonly busy: boolean;
@@ -135,6 +139,26 @@ export function SkillBulkBar({
         disabled={disabled}
         onClick={() => {
           onRun({ action: "disable" });
+        }}
+      />
+      <ShareDialog
+        trigger={
+          <Action
+            icon={Users}
+            label={t("skills.share")}
+            wide={wide}
+            disabled={disabled}
+          />
+        }
+        title={t("skills.share.question.many", { count })}
+        description={t("skills.share.many")}
+        bots={bots}
+        owner="each"
+        from={null}
+        disabled={disabled}
+        onApply={(audience) => {
+          onRun({ action: "visibility", ...audience });
+          return Promise.resolve(null);
         }}
       />
       <Delete count={count} disabled={disabled} wide={wide} onRun={onRun} />

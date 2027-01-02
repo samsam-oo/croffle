@@ -21,7 +21,6 @@ import {
   useUnsaved,
 } from "../../ui";
 import type { Bot } from "../connection";
-import { botLabels } from "../labels";
 import {
   documentDate,
   DocumentText,
@@ -46,7 +45,7 @@ import {
 } from "./api";
 import { SkillLimit, SkillSwitch } from "./SkillControls";
 import { SkillFields, useSkillWords } from "./SkillFields";
-import { UsedBy } from "./SkillTable";
+import { SkillShare } from "./SkillShare";
 
 const day = dateFormat({ month: "long", day: "numeric" });
 
@@ -354,6 +353,11 @@ function SkillEditor({
   const { data: history } = useRead(online ? versions : null, skill.version);
   const earlier = (history?.total ?? 1) - 1;
 
+  /** What was changed besides the texts, from which an edit then goes on. */
+  const changed = (now: SkillText) => {
+    if (base.version === now.version) setBase(now);
+    onChanged(now);
+  };
   const refused = async (reason: unknown) => {
     if (!isConflict(reason)) {
       setProblem(skillProblem(reason));
@@ -412,10 +416,7 @@ function SkillEditor({
                   !online || busy || (!skill.enabled && unfit(skill) !== null)
                 }
                 onChanged={(next) => {
-                  const now = { ...next, content: skill.content };
-                  // An edit goes on from what this turned on or off.
-                  if (base.version === skill.version) setBase(now);
-                  onChanged(now);
+                  changed({ ...next, content: skill.content });
                 }}
                 onProblem={(next) => {
                   setProblem(next);
@@ -424,24 +425,14 @@ function SkillEditor({
               />
             }
           />
-          <SettingsRow
-            label={t("skills.column.bots")}
-            description={t(
-              skill.visibility === "all"
-                ? "skills.usedBy.all"
-                : skill.visibility === "selected"
-                  ? "skills.usedBy.selected"
-                  : "skills.usedBy.one",
-            )}
-            control={
-              <UsedBy
-                skill={skill}
-                bots={bots}
-                names={botLabels(bots)}
-                wide
-                large
-              />
-            }
+          <SkillShare
+            engineKey={engineKey}
+            skill={skill}
+            bots={bots}
+            // It would share what is saved, not what is being written.
+            disabled={!online || busy || dirty}
+            onChanged={changed}
+            onStale={refresh}
           />
         </SettingsGroup>
         <SkillLimit skill={skill} />

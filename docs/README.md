@@ -818,6 +818,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0442](adr/0442-new-chat-composer-and-the-phone-keyboard.md) | New chat's composer at the bottom, and the phone's keyboard | proposed; owner directions 2027-01-01: on a phone New chat's large composer right above the keyboard, Enter adds a line on an iPhone and iPad, "Jump to latest" keeps the keyboard; an attached iPad keyboard, further fields and the place of errors drafted; amends 0377 and 0059 in part |
 | [0443](adr/0443-room-answers-look-like-one-to-one.md) | Bot answers in friend and group chats look like one-to-one ones | proposed; owner directions 2027-01-01 (item 36), details drafted; existing components only |
 | [0444](adr/0444-choose-chats-with-a-number-sign.md) | Choose chats with `#` in messages and question cards | proposed; items 28/28b owner-directed, details drafted; the popup of `@`, no new look; client side of 0418 |
+| [0445](adr/0445-share-skills-in-the-app.md) | Share skills in the app | proposed; owner direction with a confirmed draft, 2027-01-02: "Used by" on the page of a skill and "Share" for several open one choice of bots, no scope in forms or as a filter, the sort in sight on a phone; refusals and a deleted original bot drafted; amends 0408, 0430 and 0402 in part; web client only |
 
 ## Adding an ADR
 

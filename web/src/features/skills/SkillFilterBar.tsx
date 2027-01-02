@@ -1,8 +1,7 @@
-import { Search, SlidersHorizontal } from "lucide-react";
-import { useId, useState } from "react";
+import { Search } from "lucide-react";
 
 import { formatNumber, t } from "../../i18n";
-import { Button, cn, Input, SettingsSelect } from "../../ui";
+import { Button, Input, SettingsSelect } from "../../ui";
 import type { Bot } from "../connection";
 import { botLabels } from "../labels";
 import type { SkillFilters, SkillPage } from "./api";
@@ -13,7 +12,7 @@ export const NO_FILTERS: SkillFilters = { query: "", sort: "updated" };
 const STATES = [undefined, true, false] as const;
 const ANY = "any";
 
-/** Search, filters and order; without room, the order behind a button. */
+/** Search, filters and order. */
 export function SkillFilterBar({
   filters,
   counts,
@@ -26,13 +25,11 @@ export function SkillFilterBar({
   /** Unknown until the first answer. */
   readonly counts: Pick<SkillPage, "enabled" | "disabled"> | undefined;
   readonly bots: readonly Bot[];
-  /** Room for all of them. */
+  /** Room for the states beside the search. */
   readonly wide: boolean;
   readonly locked: boolean;
   readonly onChange: (filters: SkillFilters) => void;
 }) {
-  const id = useId();
-  const [open, setOpen] = useState(false);
   const { query = "", enabled, botId, sort } = filters;
   const states = STATES.map((state) => {
     const label = t(
@@ -56,20 +53,6 @@ export function SkillFilterBar({
         count === undefined ? label : [label, formatNumber(count)].join(" "),
     };
   });
-  const order = (
-    <SettingsSelect
-      aria-label={t("skills.sort")}
-      value={sort ?? "title"}
-      disabled={locked}
-      options={[
-        { value: "updated", label: t("skills.sort.updated") },
-        { value: "title", label: t("skills.sort.title") },
-      ]}
-      onValueChange={(value) => {
-        onChange({ ...filters, sort: value === "title" ? "title" : "updated" });
-      }}
-    />
-  );
   return (
     <div className="flex min-w-0 flex-col gap-3 pb-1">
       <div className="flex min-w-0 items-center gap-3">
@@ -124,7 +107,7 @@ export function SkillFilterBar({
           </div>
         ) : null}
       </div>
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         {wide ? null : (
           <SettingsSelect
             aria-label={t("skills.filter.state")}
@@ -158,31 +141,23 @@ export function SkillFilterBar({
           }}
         />
         <span className="ml-auto flex shrink-0">
-          {wide ? (
-            order
-          ) : (
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={t("skills.sort")}
-              title={t("skills.sort")}
-              aria-expanded={open}
-              aria-controls={open ? id : undefined}
-              className={cn(open && "bg-secondary text-foreground")}
-              onClick={() => {
-                setOpen(!open);
-              }}
-            >
-              <SlidersHorizontal aria-hidden="true" className="size-5" />
-            </Button>
-          )}
+          <SettingsSelect
+            aria-label={t("skills.sort")}
+            value={sort ?? "title"}
+            disabled={locked}
+            options={[
+              { value: "updated", label: t("skills.sort.updated") },
+              { value: "title", label: t("skills.sort.title") },
+            ]}
+            onValueChange={(value) => {
+              onChange({
+                ...filters,
+                sort: value === "title" ? "title" : "updated",
+              });
+            }}
+          />
         </span>
       </div>
-      {!wide && open ? (
-        <div id={id} className="flex min-w-0 flex-wrap items-center gap-2">
-          {order}
-        </div>
-      ) : null}
     </div>
   );
 }

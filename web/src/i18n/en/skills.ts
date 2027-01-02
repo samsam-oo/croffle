@@ -13,10 +13,31 @@ export default {
   "skills.disabled": "Disabled",
   "skills.switch": "Enabled",
   "skills.switch.hint": "Bots do not use this skill while it is off.",
-  "skills.usedBy.one": "The bot this skill was made for.",
-  "skills.usedBy.selected":
-    "The bot it was made for and those chosen to use it too.",
+  "skills.usedBy.one": "You can share it with other bots.",
+  "skills.usedBy.selected": "Shared bots use it too.",
   "skills.usedBy.all": "Also bots that are made later.",
+  "skills.share": "Share",
+  "skills.share.question": "Which bots should use it?",
+  "skills.share.question.many": {
+    one: "Which bots should use {count} skill?",
+    other: "Which bots should use {count} skills?",
+  },
+  "skills.share.owner": "Its original bot can always use it.",
+  "skills.share.orphan":
+    "Its original bot was deleted, so choose at least one.",
+  "skills.share.many":
+    "Replaces who uses them now. The original bot of each can always use it.",
+  "skills.share.links":
+    "Sharing removes links to memory documents. They do not come back when you stop sharing.",
+  "skills.share.ownerOnly": "Original bot only",
+  "skills.share.ownerOnly.hint": "Stops sharing.",
+  "skills.share.maker": "Original bot",
+  "skills.share.all": "Share with all bots",
+  "skills.share.bots": {
+    one: "Share with {count} bot",
+    other: "Share with {count} bots",
+  },
+  "skills.share.stop": "Stop sharing",
   "skills.unsaved": "Unsaved changes",
   "skills.revert": "Undo changes",
   "skills.saved": "Skill saved.",
@@ -26,9 +47,9 @@ export default {
   "skills.enable": "Enable {title}",
   "skills.overridden": "This bot’s own skill of this name is used instead.",
   "skills.tooLong":
-    "Too long to enable. Shorten the steps to {size} bytes, and when to use it to 512.",
+    "Too long to enable or share. Shorten the steps to {size} bytes, and when to use it to 512.",
   "skills.incomplete":
-    "Before it can be enabled, it needs both when to use it and the steps.",
+    "Before it can be enabled or shared, it needs both when to use it and the steps.",
   "skills.offline": "Connect to the engine to change skills.",
 
   "skills.new": "New skill",
@@ -62,6 +83,10 @@ export default {
 
   "skills.problem.changed":
     "The skill was changed elsewhere. Check it before you try again.",
+  "skills.problem.name":
+    "Another shared skill already has this title. Rename one of them first.",
+  "skills.problem.botName":
+    "The original bot already has its own skill of this title. Rename one of them first.",
   "skills.problem.access":
     "This device no longer has access. Check your connection to the engine.",
   "skills.problem.refused":

@@ -344,6 +344,27 @@ describe("the skills of a bot", () => {
     ]);
   });
 
+  it("leaves the skill of another bot once that is no longer shared", async () => {
+    engine.skills = [
+      skill({
+        bot_id: 2,
+        shared: true,
+        visibility: "selected",
+        bot_ids: [1],
+      }),
+    ];
+    const user = await openProfile();
+    await user.click(await button(/^Backup check/));
+    await user.click(await button("Edit"));
+    await user.click(await button(/^Used by/));
+    await user.click(await screen.findByRole("checkbox", { name: "Helper" }));
+    await user.click(await button("Stop sharing"));
+    expect(await screen.findByText("No skills yet.")).toBeVisible();
+    expect(engine.writes).toEqual([
+      { op: "visibility", id: 7, version: 3, visibility: "owner" },
+    ]);
+  });
+
   it("sends only what was edited, and keeps it when the skill changed meanwhile", async () => {
     const user = await openProfile();
     await user.click(await button(/^Backup check/));
@@ -429,6 +450,114 @@ describe("the skills in Settings", () => {
       expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
     });
     expect(engine.writes).toEqual([]);
+  });
+
+  /** Opens the choice of who uses Backup check. */
+  async function openSharing() {
+    const user = userEvent.setup();
+    render(settings());
+    await user.click(await button(/^Backup check/));
+    await user.click(await button(/^Used by/));
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Which bots should use it?" }),
+    );
+    return {
+      user,
+      dialog,
+      bot: (name: string) => dialog.getByRole("checkbox", { name }),
+      act: (name: string) => dialog.getByRole("button", { name }),
+    };
+  }
+
+  it("shares a skill with the chosen bots, with all, and with none again", async () => {
+    const { user, dialog, bot, act: action } = await openSharing();
+    expect(dialog.getByText(/removes links to memory documents/)).toBeVisible();
+    expect(bot("Helper")).toBeChecked();
+    expect(bot("Helper")).toBeDisabled();
+    expect(action("Share")).toBeDisabled();
+    await user.click(bot("Second"));
+    expect(engine.writes).toEqual([]);
+    await user.click(action("Share with 1 bot"));
+    const row = await button(/^Used by.*2 bots/);
+    await waitFor(() => {
+      expect(row).toHaveFocus();
+    });
+
+    await user.click(row);
+    await user.click(await screen.findByRole("checkbox", { name: "All bots" }));
+    expect(screen.getByRole("checkbox", { name: "Second" })).toBeChecked();
+    await user.click(await button("Share with all bots"));
+    await user.click(await button(/^Used by.*All bots/));
+    await user.click(await screen.findByRole("checkbox", { name: "All bots" }));
+    await user.click(await button("Stop sharing"));
+    await button(/^Used by.*Helper/);
+    const write = { op: "visibility", id: 7, version: 3 };
+    expect(engine.writes).toEqual([
+      { ...write, visibility: "selected", bot_ids: [2] },
+      { ...write, visibility: "all" },
+      { ...write, visibility: "owner" },
+    ]);
+    expect(engine.skills[0]?.enabled).toBe(true);
+  });
+
+  it("gives a skill that is too long to no other bot, but takes it back", async () => {
+    engine.skills = [
+      skill({
+        content: "가".repeat(2731),
+        enabled: false,
+        shared: true,
+        visibility: "selected",
+        bot_ids: [2],
+      }),
+    ];
+    const { user, dialog, bot, act: action } = await openSharing();
+    expect(dialog.getByText(/Too long to enable or share/)).toBeVisible();
+    expect(bot("All bots")).toBeDisabled();
+    await user.click(bot("Second"));
+    await user.click(action("Stop sharing"));
+    await button(/^Used by.*Helper/);
+    await user.click(await button(/^Used by/));
+    expect(
+      await screen.findByRole("checkbox", { name: "Second" }),
+    ).toBeDisabled();
+  });
+
+  it("keeps a bot for a skill whose original bot is gone", async () => {
+    engine.skills = [
+      skill({
+        bot_id: null,
+        shared: true,
+        visibility: "selected",
+        bot_ids: [2],
+      }),
+    ];
+    const { user, dialog, bot, act: action } = await openSharing();
+    expect(dialog.getByText(/original bot was deleted/)).toBeVisible();
+    await user.click(bot("Second"));
+    expect(action("Share")).toBeDisabled();
+    await user.click(bot("Helper"));
+    await user.click(action("Share with 1 bot"));
+    await button(/^Used by.*Helper/);
+    expect(engine.writes).toMatchObject([
+      { visibility: "selected", bot_ids: [1] },
+    ]);
+  });
+
+  it("says that the name is taken, or that the skill changed meanwhile", async () => {
+    const { user, dialog, bot, act: action } = await openSharing();
+    await user.click(bot("Second"));
+    engine.refuse = conflict;
+    await user.click(action("Share with 1 bot"));
+    expect(
+      await dialog.findByText(/Another shared skill already has this title/),
+    ).toBeVisible();
+    engine.skills = [skill({ version: 4 })];
+    await user.click(action("Share with 1 bot"));
+    expect(await dialog.findByText(/was changed elsewhere/)).toBeVisible();
+    expect(bot("Second")).toBeChecked();
+    // What is there now was not seen yet.
+    expect(action("Share with 1 bot")).toBeDisabled();
+    expect(engine.skills[0]?.shared).toBe(false);
   });
 
   it("keeps what was typed when the name is taken", async () => {
@@ -725,6 +854,96 @@ describe("the skills in Settings", () => {
           { id: 3, version: 3 },
         ],
       },
+    ]);
+  });
+
+  it("shares the chosen skills only as applied, and takes them back", async () => {
+    engine.skills = [
+      ...many(2),
+      skill({ id: 3, title: "Skill 3", bot_id: null, shared: true }),
+    ];
+    const user = userEvent.setup();
+    render(settings());
+    await user.click(await box("Select Skill 1"));
+    await user.click(await box("Select Skill 2"));
+    await user.click(await button("Share"));
+    const dialog = within(
+      await screen.findByRole("dialog", {
+        name: "Which bots should use 2 skills?",
+      }),
+    );
+    for (const choice of dialog.getAllByRole("checkbox"))
+      expect(choice).not.toBeChecked();
+    expect(dialog.getByRole("button", { name: "Share" })).toBeDisabled();
+    await user.click(
+      dialog.getByRole("checkbox", { name: "Original bot only" }),
+    );
+    await user.click(dialog.getByRole("checkbox", { name: "Second" }));
+    expect(
+      dialog.getByRole("checkbox", { name: "Original bot only" }),
+    ).not.toBeChecked();
+    expect(engine.writes).toEqual([]);
+    await user.click(dialog.getByRole("button", { name: "Share with 1 bot" }));
+    expect(await screen.findByText("2 skills changed.")).toBeVisible();
+    const chosen = [
+      { id: 1, version: 3 },
+      { id: 2, version: 3 },
+    ];
+    expect(engine.writes).toEqual([
+      {
+        op: "batch",
+        action: "visibility",
+        visibility: "selected",
+        bot_ids: [2],
+        skills: chosen,
+      },
+    ]);
+
+    // The engine refuses the one whose original bot is gone.
+    await user.click(await box("Select all skills on this page"));
+    await user.click(await button("Share"));
+    await user.click(
+      await screen.findByRole("checkbox", { name: "Original bot only" }),
+    );
+    engine.refuse = () =>
+      Response.json({
+        items: engine.skills
+          .filter(({ bot_id }) => bot_id !== null)
+          .map((kept) => ({
+            ...kept,
+            shared: false,
+            visibility: "owner",
+            bot_ids: null,
+          })),
+        failed: [{ id: 3, error: "invalid" }],
+      });
+    await user.click(await button("Stop sharing"));
+    expect(
+      await screen.findByText(
+        "2 skills changed. 1 not changed: the skill or its original bot is gone.",
+      ),
+    ).toBeVisible();
+    expect(await picked()).toBe("1 selected");
+  });
+
+  it("does not share the own skills of the only bot chosen", async () => {
+    engine.skills = [...many(1), skill({ id: 2, title: "Two", bot_id: 2 })];
+    const user = userEvent.setup();
+    render(settings());
+    await user.click(await box("Select all skills on this page"));
+    await user.click(await button("Share"));
+    await user.click(await screen.findByRole("checkbox", { name: "Second" }));
+    await user.click(await button("Share with 1 bot"));
+    expect(await screen.findByText("2 skills changed.")).toBeVisible();
+    const write = { op: "batch", action: "visibility" };
+    expect(engine.writes).toEqual([
+      {
+        ...write,
+        visibility: "selected",
+        bot_ids: [2],
+        skills: [{ id: 1, version: 3 }],
+      },
+      { ...write, visibility: "owner", skills: [{ id: 2, version: 3 }] },
     ]);
   });
 

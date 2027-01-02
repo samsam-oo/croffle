@@ -66,6 +66,40 @@ function reconciled(
   return next;
 }
 
+/**
+ * The requests that do `batch` to all of `skills`. To choose a bot alone
+ * leaves its own skills unshared: sharing them with nobody else would only
+ * remove their links.
+ */
+function requestsFor(
+  skills: readonly Skill[],
+  batch: SkillBatch,
+): { readonly batch: SkillBatch; readonly skills: readonly Skill[] }[] {
+  const alone =
+    batch.action === "visibility" &&
+    batch.visibility === "selected" &&
+    batch.bot_ids.length === 1
+      ? batch.bot_ids[0]
+      : undefined;
+  const isOwn = ({ bot_id }: Skill) => alone !== undefined && bot_id === alone;
+  const parts: { batch: SkillBatch; skills: readonly Skill[] }[] = [
+    { batch, skills: skills.filter((skill) => !isOwn(skill)) },
+    {
+      batch: { action: "visibility", visibility: "owner" },
+      skills: skills.filter(isOwn),
+    },
+  ];
+  return parts.flatMap((part) =>
+    Array.from(
+      { length: Math.ceil(part.skills.length / MAX_BATCH) },
+      (_, index) => ({
+        batch: part.batch,
+        skills: part.skills.slice(index * MAX_BATCH, (index + 1) * MAX_BATCH),
+      }),
+    ),
+  );
+}
+
 /** What became of a bulk change, and what kept it from going on. */
 interface Outcome {
   readonly text: string;
@@ -78,7 +112,9 @@ function summary(
   failed: SkillBatchResult["failed"],
 ): string {
   // Only these take a skill as it is written; others miss it or its bot.
-  const fits = batch.action === "enable";
+  const fits =
+    batch.action === "enable" ||
+    (batch.action === "visibility" && batch.visibility !== "owner");
   const count = { unfit: 0, conflict: 0, gone: 0 };
   for (const { error } of failed) {
     if (error === "conflict") count.conflict++;
@@ -212,25 +248,20 @@ export function SkillsPage({
     setProblem(null);
     setOutcome(null);
     const asked = [...chosen.values()].map(({ skill }) => skill);
-    const changed = new Map<number, Skill>();
     const failed: SkillBatchResult["failed"][number][] = [];
-    let sent = 0;
+    const left = new Set(asked.map(({ id }) => id));
     let stopped: PlainKey | null = null;
     try {
-      for (; sent < asked.length; sent += MAX_BATCH) {
-        const result = await batchSkills(
-          engineKey,
-          asked.slice(sent, sent + MAX_BATCH),
-          batch,
-        );
-        for (const item of result.items) changed.set(item.id, item);
+      for (const next of requestsFor(asked, batch)) {
+        const result = await batchSkills(engineKey, next.skills, next.batch);
+        for (const { id } of next.skills) left.delete(id);
+        for (const { id } of result.failed) left.add(id);
         failed.push(...result.failed);
       }
     } catch (error) {
       stopped = skillProblem(error);
     }
-    const refused = new Set(failed.map(({ id }) => id));
-    const kept = asked.filter(({ id }, at) => at >= sent || refused.has(id));
+    const kept = asked.filter(({ id }) => left.has(id));
     // What is left may be on another page now that others changed.
     setChosen(
       (before) =>
@@ -388,6 +419,7 @@ export function SkillsPage({
             {chosen.size === 0 ? null : (
               <SkillBulkBar
                 count={chosen.size}
+                bots={bots}
                 wide={wide}
                 online={online}
                 busy={busy}

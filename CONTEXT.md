@@ -425,10 +425,13 @@ tied to a single bot: one node holds separate sessions for several bots.
   drafted in proposed [0359](docs/adr/0359-shared-skills.md)): a shared skill
   reaches every bot of the account, later ones too, and stays when its original
   bot is deleted. A bot's own active skill of the same name wins. The app can
-  make, edit and turn on skills in the profile; since 2027-01-02 it no longer
-  offers whom a skill is for: a new one is for its bot alone, an edit keeps what
-  a skill has ([0408](docs/adr/0408-dangerous-buttons-ask-in-place-and-other-web-fixes.md),
-  proposed, owner-directed). Settings → Skill management
+  make, edit and turn on skills in the profile. A new one is for its bot alone and
+  an edit keeps what a skill has
+  ([0408](docs/adr/0408-dangerous-buttons-ask-in-place-and-other-web-fixes.md),
+  proposed, owner-directed). Since 2027-01-02 "Used by" on a skill's page and
+  "Share" for several choose its bots
+  ([0445](docs/adr/0445-share-skills-in-the-app.md), proposed; owner-directed
+  with a confirmed draft). Settings → Skill management
   brings together one-bot, chosen-bot and all-bot skills (proposed
   [0384](docs/adr/0384-settings-as-a-wide-screen.md));
   bots do it with `/skill`, which asks only with "Skills" on Manual. On Auto one

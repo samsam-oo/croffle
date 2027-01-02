@@ -14,9 +14,24 @@ export default {
   "skills.switch": "사용",
   "skills.edit.action": "편집",
   "skills.switch.hint": "꺼 두면 봇이 이 스킬을 쓰지 않아요.",
-  "skills.usedBy.one": "이 스킬을 만든 봇이에요.",
-  "skills.usedBy.selected": "만든 봇과 함께 쓰도록 고른 봇이에요.",
+  "skills.usedBy.one": "다른 봇과 공유할 수 있어요.",
+  "skills.usedBy.selected": "공유한 봇도 함께 써요.",
   "skills.usedBy.all": "나중에 만드는 봇도 포함돼요.",
+  "skills.share": "공유",
+  "skills.share.question": "어떤 봇이 쓸까요?",
+  "skills.share.question.many": "스킬 {count}개를 어떤 봇이 쓸까요?",
+  "skills.share.owner": "만든 봇은 항상 쓸 수 있어요.",
+  "skills.share.orphan": "만든 봇이 삭제돼서 봇을 하나 이상 골라야 해요.",
+  "skills.share.many":
+    "지금 공유 설정을 고른 봇으로 바꿔요. 만든 봇은 항상 쓸 수 있어요.",
+  "skills.share.links":
+    "공유하면 메모리 연결이 지워지고, 해제해도 안 돌아와요.",
+  "skills.share.ownerOnly": "만든 봇만",
+  "skills.share.ownerOnly.hint": "공유를 해제해요.",
+  "skills.share.maker": "만든 봇",
+  "skills.share.all": "모든 봇과 공유",
+  "skills.share.bots": "봇 {count}개와 공유",
+  "skills.share.stop": "공유 해제",
   "skills.unsaved": "바꾼 내용이 있어요",
   "skills.revert": "되돌리기",
   "skills.saved": "스킬을 저장했어요.",
@@ -26,8 +41,8 @@ export default {
   "skills.enable": "‘{title}’ 켜기",
   "skills.overridden": "이름이 같은 이 봇의 스킬을 대신 사용해요.",
   "skills.tooLong":
-    "너무 길어서 켤 수 없어요. 절차는 {size}바이트, 사용할 때는 512바이트 이하로 줄여 주세요.",
-  "skills.incomplete": "켜려면 사용할 때와 절차를 모두 적어야 해요.",
+    "너무 길어서 켜거나 공유할 수 없어요. 절차는 {size}바이트, 사용할 때는 512바이트 이하로 줄여 주세요.",
+  "skills.incomplete": "켜거나 공유하려면 사용할 때와 절차를 모두 적어야 해요.",
   "skills.offline": "스킬을 바꾸려면 엔진에 연결해 주세요.",
 
   "skills.new": "새 스킬",
@@ -59,6 +74,10 @@ export default {
 
   "skills.problem.changed":
     "다른 곳에서 스킬이 바뀌었어요. 확인하고 다시 시도해 주세요.",
+  "skills.problem.name":
+    "제목이 같은 공유 스킬이 이미 있어요. 둘 중 하나의 제목을 먼저 바꿔 주세요.",
+  "skills.problem.botName":
+    "만든 봇에 제목이 같은 스킬이 이미 있어요. 둘 중 하나의 제목을 먼저 바꿔 주세요.",
   "skills.problem.access":
     "이 기기에 더 이상 접근 권한이 없어요. 엔진 연결을 확인해 주세요.",
   "skills.problem.refused":

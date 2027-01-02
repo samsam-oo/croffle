@@ -7,6 +7,7 @@ import {
   createSkill,
   listSkills,
   readSkill,
+  shareSkill,
   skillProblem,
   updateSkill,
   type Skill,
@@ -200,6 +201,24 @@ describe("skill management data", () => {
       code: "conflict",
     });
     expect(sent).toEqual([{ op: "enable", id: 7, version: 3 }]);
+  });
+
+  it("shares with exactly the chosen bots, and confirms nothing else", async () => {
+    const audience = { visibility: "selected", bot_ids: [2, 1] } as const;
+    const sent = serve(SKILL);
+    await expect(shareSkill(KEY, SKILL, audience)).resolves.toEqual(SKILL);
+    expect(sent).toEqual([
+      { op: "visibility", id: 7, version: 3, ...audience },
+    ]);
+    for (const other of [
+      { visibility: "all", bot_ids: null },
+      { bot_ids: [1] },
+    ]) {
+      serve({ ...SKILL, ...other });
+      await expect(shareSkill(KEY, SKILL, audience)).rejects.toMatchObject({
+        code: "invalid",
+      });
+    }
   });
 
   it("sends an edit and an activation without touching who uses the skill", async () => {

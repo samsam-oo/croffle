@@ -475,11 +475,14 @@ profile, though the bot can reveal private details in a reply.
 and all bots. Search by title, summary, content or an eligible bot's name;
 a skill opens on a page of its own, where you edit its texts at once and press
 "Save", turn it on or off, read earlier versions or delete it (proposed
-[ADR 0430](docs/adr/0430-settings-pages-drawers-and-asking-back.md)). Change
-which bots use it from the list. Activation and sharing are separate choices.
-Choosing every current bot still means **Chosen bots**; only **All bots**
+[ADR 0430](docs/adr/0430-settings-pages-drawers-and-asking-back.md)). Press
+**Used by** there to choose which bots use it, or select several skills in the
+list and press **Share** (proposed
+[ADR 0445](docs/adr/0445-share-skills-in-the-app.md)). Sharing removes the links
+to memory documents, and they do not come back. Activation and sharing are separate choices.
+Choosing every current bot one by one is not the same as **All bots**, which alone
 includes bots created later. The original bot retains access while it exists.
-If it was deleted, assign another owner. Bots sharing a skill use the same
+If it was deleted, at least one bot has to stay chosen. Bots sharing a skill use the same
 content and activation state. A bot's active own skill of the same name still
 wins, and a skill grants no permission. See
 [shared skills](docs/documents.md#shared-skills) and proposed
